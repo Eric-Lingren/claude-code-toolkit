@@ -1,0 +1,162 @@
+{
+  "schema_version": "4",
+  "producer": "to-seed",
+  "source": {
+    "type": "seed",
+    "ref": "docs/seeds/20261103-0105-self-improvement-loop-umbrella.json"
+  },
+  "title": "Phase 1: attribution spine",
+  "slug": "phase-1-attribution-spine",
+  "created": "2026-11-03T10:19:48Z",
+  "iteration": 1,
+  "summary": "Phase 1 of the self-improvement loop umbrella seed: the attribution spine. It records what changed (change records in attribution/change-records/), stamps every new learning with the version that ran and, when a script can validate it, the section where the defect escaped, and ties new learnings back to recent changes by script (regression_of, recurrence_of, new_defect). A weekly job compares metric windows and alerts on drift or verified regressions, alert-only, and change-revert undoes one change in one command. A quick grill adapted the umbrella's Phase 1 to what the codebase shows today: no learning records a section, session or commit; no lanes exist yet; run counts live in one machine's snapshots.json. So Phase 1 adds a validated escape_point and a server-side version stamp to new learnings, writes change records for the user's own merged PRs, moves run counts to per-host files, and attaches a CI test snapshot to each change record. Nothing in Phase 1 gates or changes how the user merges. It depends on the Phase 0 leftovers seed (run-all-tests.sh and the CI test job) shipping first.",
+  "problem_statement": "Causal attribution needs data that does not exist. 0 of 559 learnings record a section-level escape point, a session_id or a commit sha; the escape point exists only as the improves slug. learning-schema.json has additionalProperties false, so new fields need a schema change. attribution-tracer picks one escape point but outputs only a slug. No change records, trailers or change-revert command exist. No lane PRs exist until Phase 2, so lane-only change records would leave causal tagging with nothing to match. Run counts come from one snapshots.json, which would conflict if two machines wrote it.",
+  "solution": "Learnings: the writing model proposes escape_point {path, section}, a deterministic script validates it, and log-learning.py stamps dotfiles_sha, dotfiles_dirty and session_id itself. Changes: an idempotent script writes change records for merged PRs, including the user's own (lane: manual), back 60 days, into attribution/change-records/, with a CI per-test-file snapshot attached. Metrics: per-host snapshots-<host>.json run counts summed by the detector, joined with learnings for correction rate. Attribution: causal tagging of each new learning against recent changes, grounding-judge verification of regression_of tags, a weekly alert-only drift job with a suspect list, change-revert, and fixture fire drills in run-all-tests.sh.",
+  "decisions": [
+    "No design decisions made outside the thread override the umbrella seed.",
+    "Phase 1 builds on the Phase 0 leftovers seed (run-all-tests.sh and the CI test job), which ships first as its own seed and PR.",
+    "The model that writes a learning (capture-learning, attribution-tracer) proposes escape_point {path, section}, e.g. skills/debug/SKILL.md + ## Instrument. A deterministic script checks that the path exists and the heading exists in that file at the current sha. If validation fails, section is set to null and the learning still logs. A null-section learning cannot get a regression_of tag and falls back to time-window and correction-rate attribution. The learning schema gains an optional escape_point object.",
+    "No standalone backfill of escape_point in Phase 1. The Phase 2 clustering model pass assigns escape_point to backlog learnings as it clusters them, using the same validator. Old applied learnings stay null.",
+    "log-learning.py sets the version stamp itself, server-side, like id, timestamp and schema_version: dotfiles_sha from git -C ~/.dotfiles rev-parse HEAD, a dotfiles_dirty bool, and session_id parsed from the transcript UUID in evidence[].ref (null if no ref has a UUID). Caller-supplied stamps are rejected. The dirty flag tells the detector the sha does not fully describe what ran.",
+    "Change records are also written for the user's own merged PRs, with a new lane value manual, backfilled over the last 60 days. Writer: an idempotent script that scans git log on main for merges touching claude-code-shared/** and keys each record by merged_sha. It runs from the weekly job and on demand and commits records into attribution/change-records/. Only merges that change skill, agent, script, hook or contract files get a record; commits that only add learning rows or file issues get none. The records are passive, written after the merge, and never block or change how the user merges.",
+    "Writing manual change records creates attribution/change-records/ early (ahead of Phase 4), so the Phase 0 publish-guard test covers it from day one.",
+    "Run counts are stored per machine as snapshots-<host>.json, and the detector sums them. A machine that never reports adds nothing. The existing snapshots.json becomes this machine's file through a one-time rename. The usage report's own trend views keep working on their local file.",
+    "The Phase 0 CI job emits per-test-file pass/fail for base vs head as a JSON artifact, and the change-record script attaches it to each manual record. Phase 2's lane gate reuses the same output format. It is informational only: a changed pass count adds a PR comment, never a blocking check.",
+    "Umbrella Phase 1 scope carried as settled: trailers (seed lane Seed-Id: <id>; learnings lane Learning-Ids: <ids> per cluster commit), snapshot providers from existing metrics, change-revert, causal tagging and the version stamp.",
+    "Change records live in attribution/change-records/<change_id>.json and hold change_id, lane, source_refs, target_repo, touched_paths, touched sections (from diff hunks, e.g. SKILL.md heading), touched_units (skills/agents/scripts derived from paths), kind (skill|agent|contract|script|hook|config), base_sha, merged_sha, merged_at. lane is seed|learnings|manual.",
+    "Backup alarm: per-skill correction rate, learnings per skill divided by runs of that skill per week, joined from unified-learnings.jsonl (timestamp + improves) and the summed per-host snapshot files. Alarm only when a skill had at least 10 runs in the window; otherwise widen the window to 2 to 4 weeks.",
+    "Median output tokens per skill is an alert-free trend line on the same report.",
+    "hook-audit.jsonl is not used as a quality signal.",
+    "Learnings with no improves skill are excluded from correction rates and reported as a count.",
+    "Primary attribution is causal: every new learning is compared by script against changes to its skill in roughly the last 60 days and tagged regression_of: <change_id> when its escape point sits inside a changed section, recurrence_of: <cluster_id> when it has the same root cause and section as an already-applied fix, or new_defect when it is a different section or path.",
+    "Every regression_of tag is verified against the actual diff using the artifact-grounding-judge pattern. An ungrounded tag downgrades to new_defect.",
+    "A weekly job compares metric windows per unit. On drift or a verified regression_of tag it alerts with the skill, the before and after numbers, and suspect changes newest first with PR links. Alarms are alert-only, no automatic revert PR.",
+    "change-revert <change_id> runs git revert on the change's commit and opens a normal revert PR that goes through the same gate (the squash commit for a seed, the single cluster commit for a learnings cluster).",
+    "Detector correctness is tested with fixture fire drills only, run in run-all-tests.sh: regression in the changed section, different-path new_defect, recurrence after a fix, rare skill with one learning, busy week with a normal rate (no alarm). Every real false alarm or missed regression becomes a new fixture.",
+    "log-learning.py is a protected path, so the version stamp and escape_point changes go through the human grill and PR path."
+  ],
+  "open_threads": [],
+  "disposed_threads": [
+    {
+      "id": "dt-001",
+      "text": "Were any design decisions made outside this thread that override the umbrella? Answer: none.",
+      "disposition": "decided",
+      "iteration": 1
+    },
+    {
+      "id": "dt-002",
+      "text": "Ship the Phase 0 leftovers as their own seed and PR before Phase 1, rather than folding them into Phase 1.",
+      "disposition": "decided",
+      "iteration": 1
+    },
+    {
+      "id": "dt-003",
+      "text": "Who decides a learning's section: the writing model proposes escape_point {path, section} and a deterministic script validates it.",
+      "disposition": "decided",
+      "iteration": 1
+    },
+    {
+      "id": "dt-004",
+      "text": "Standalone backfill of escape_point for the 559 existing learnings in Phase 1.",
+      "disposition": "rejected",
+      "iteration": 1
+    },
+    {
+      "id": "dt-005",
+      "text": "Version stamp set server-side by log-learning.py (dotfiles_sha, dotfiles_dirty, session_id), caller-supplied stamps rejected.",
+      "disposition": "decided",
+      "iteration": 1
+    },
+    {
+      "id": "dt-006",
+      "text": "Write change records for the user's own merged PRs (lane: manual), backfilled 60 days, so causal tagging works from Phase 1.",
+      "disposition": "decided",
+      "iteration": 1
+    },
+    {
+      "id": "dt-007",
+      "text": "Store run counts per machine as snapshots-<host>.json, summed by the detector.",
+      "disposition": "decided",
+      "iteration": 1
+    },
+    {
+      "id": "dt-008",
+      "text": "CI job emits a per-test-file base vs head JSON artifact attached to manual change records, informational only.",
+      "disposition": "decided",
+      "iteration": 1
+    }
+  ],
+  "deferred": [
+    {
+      "text": "Assign escape_point to backlog learnings.",
+      "rationale": "A one-off LLM pass over 559 rows has little payoff; most rows are pre-loop history with no change record.",
+      "context": "Phase 2 clustering reads every backlog learning anyway and assigns escape_point with the same validator.",
+      "source_seed": "docs/seeds/20261103-0105-self-improvement-loop-umbrella.json"
+    },
+    {
+      "text": "Full bisect for late regression detection.",
+      "rationale": "The first version lists suspect changes in the drift window newest first.",
+      "context": "Weekly job produces the suspect list. Bisect can come later.",
+      "source_seed": "docs/seeds/20261103-0105-self-improvement-loop-umbrella.json"
+    },
+    {
+      "text": "Automatically open a draft revert PR for the top suspect when an alarm fires.",
+      "rationale": "Suspect lists are guesses at first. The user chose alert-only with a one-command revert.",
+      "context": "Revisit once alarms prove accurate.",
+      "source_seed": "docs/seeds/20261103-0105-self-improvement-loop-umbrella.json"
+    },
+    {
+      "text": "#83 per-skill success criteria and #89 token instrumentation.",
+      "rationale": "Separate projects.",
+      "context": "They plug into the spine later as named metric providers with no spine change.",
+      "source_seed": "docs/seeds/20261103-0105-self-improvement-loop-umbrella.json"
+    }
+  ],
+  "out_of_scope": [
+    {
+      "text": "Standalone backfill of escape_point over existing learnings in Phase 1.",
+      "rationale": "Big LLM pass for little payoff. Phase 2 clustering covers the backlog."
+    },
+    {
+      "text": "Any change record, CI snapshot or spine check that blocks or changes how the user merges.",
+      "rationale": "The user wants to keep merging anything they work on. Spine records are passive and the CI snapshot is informational only."
+    },
+    {
+      "text": "Injecting real bugs into live skills to test the detector.",
+      "rationale": "Would pollute real learnings and sessions. Fire drills use fixtures only."
+    }
+  ],
+  "implementation_decisions": [
+    "learning-schema.json (additionalProperties false) gains optional properties for escape_point, dotfiles_sha, dotfiles_dirty and session_id.",
+    "log-learning.py already sets schema_version, id and timestamp itself and rejects caller-supplied server fields (lines 104-117); the version stamp follows the same path.",
+    "Run counts per skill per week are the sum of mix in adherence.skills.<slug> = {exp, mix} in the snapshot files, written by cc-usage-benchmark.py write_snapshot (lines 605-615).",
+    "attribution-tracer selects the single earliest escape point (attribution-tracer.md:84-90) and outputs it as the improves slug today; it gains the escape_point proposal."
+  ],
+  "testing_decisions": [
+    "Detector fire drills on fixtures, run in run-all-tests.sh: regression in changed section, different-path new_defect, recurrence after fix, rare skill with one learning, busy week with normal rate (no alarm)."
+  ],
+  "risks_and_tradeoffs": [
+    "Learnings logged before Phase 1 have no escape_point or version stamp, so they map to changes only by time window until Phase 2 clustering assigns escape_point to the backlog.",
+    "Unverified: hand-made dotfiles PRs land as merge commits (e.g. Merge pull request #95), so change-revert on a manual change record may need to revert a merge commit rather than a squash commit.",
+    "Unverified: how the change-record script fetches the CI JSON artifact for a merged PR.",
+    "Unverified: cc-usage-benchmark.py defaults REPORT_DIR to ~/.cache/cc-usage-reports unless CC_USAGE_REPORT_DIR is set, while weekly-usage-report.sh defaults its output dir to the repo usage-reports/. The repo snapshots.json is current (to 2026-W45) and the ~/.cache copy is stale since July, so the per-host rename must target the path the weekly run actually writes.",
+    "Work machine usage counts only enter the correction rate if the weekly report runs there and its per-host file is committed."
+  ],
+  "evidence": "Investigator and direct checks this session: unified-learnings.jsonl has 559 v2 entries; 0 have a section, session_id, commit sha or version field; trace present on 121; session UUID appears only inside evidence[].ref transcript paths. learning-schema.json has additionalProperties false at top level, on evidence items and on trace. attribution-tracer.md:84-90 maps the single earliest escape point to a slug; artifact-grounding-judge outputs only verdict, confidence, reason. No file implements Seed-Id, Learning-Ids, change_id, attribution/change-records, protected_paths or a change-revert command. claude-code-shared/usage-reports/snapshots.json keys are ISO weeks (latest 2026-W45), each with adherence {match, n, overall_pct, skills}; skills map slug to {exp, mix}. reviews.sh lives in claude-code-shared/scripts/review-watcher/ and is invoked via zsh aliases.",
+  "next_action": "Ship the Phase 0 leftovers seed first, then run /to-tasks on this seed.",
+  "status": "ready",
+  "verification": {
+    "iteration": 1,
+    "personas": [
+      "grounding",
+      "accuracy",
+      "completeness",
+      "coherence"
+    ],
+    "refutations_upheld": 1,
+    "refutations_screened": 11,
+    "refutations_reescalated": 0,
+    "clean": false,
+    "status": "verified"
+  }
+}

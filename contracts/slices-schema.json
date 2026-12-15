@@ -1,0 +1,459 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "slices-schema",
+  "title": "Slices",
+  "description": "Output of the to-slices skill: a verdict on whether a seed ships as one PR or splits into slices, with per-slice size, flags, score and band. Version 1.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "producer",
+    "source_seed",
+    "generated_at",
+    "verdict",
+    "parent_ticket",
+    "slices"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "1",
+      "description": "Always '1'. Hard cutover: files with any other version fail validation by design."
+    },
+    "producer": {
+      "type": "string",
+      "const": "to-slices"
+    },
+    "source_seed": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Path of the seed this was derived from."
+    },
+    "generated_at": {
+      "type": "string",
+      "description": "ISO 8601 timestamp."
+    },
+    "verdict": {
+      "type": "string",
+      "enum": [
+        "one_pr",
+        "split"
+      ]
+    },
+    "parent_ticket": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "required": [
+            "id",
+            "url",
+            "drafted"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "url": {
+              "type": "string"
+            },
+            "drafted": {
+              "type": "boolean"
+            }
+          }
+        }
+      ]
+    },
+    "slices": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "title",
+          "files",
+          "est_code_lines",
+          "est_test_lines",
+          "change",
+          "predicted_flags",
+          "depends_on",
+          "floor",
+          "first_wave",
+          "stack_recommended",
+          "score",
+          "flags",
+          "size_label",
+          "review_label",
+          "band",
+          "band_reason",
+          "ticket_url"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^S[1-9][0-9]*$",
+            "description": "Slice id: S1, S2, ..."
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "path",
+                "kind"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Repo-relative file path."
+                },
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "new",
+                    "modified",
+                    "test"
+                  ]
+                }
+              }
+            }
+          },
+          "est_code_lines": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "est_test_lines": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "change": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Plain description of the change, 2 to 4 sentences."
+          },
+          "predicted_flags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "depends_on": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^S[1-9][0-9]*$"
+            },
+            "description": "Slice ids this slice depends on."
+          },
+          "floor": {
+            "type": "boolean",
+            "description": "True when the slice cannot be split further."
+          },
+          "first_wave": {
+            "type": "boolean"
+          },
+          "stack_recommended": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "reason"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            ]
+          },
+          "score": {
+            "type": "object",
+            "required": [
+              "complexity",
+              "explanation",
+              "review_flags"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "complexity": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 10
+              },
+              "explanation": {
+                "type": "string"
+              },
+              "review_flags": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "flags": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "name",
+                "source",
+                "waived"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "source": {
+                  "type": "string",
+                  "enum": [
+                    "path",
+                    "scorer"
+                  ]
+                },
+                "waived": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "size_label": {
+            "type": "string"
+          },
+          "review_label": {
+            "type": "string"
+          },
+          "band": {
+            "type": "string",
+            "enum": [
+              "green",
+              "yellow",
+              "red",
+              "blue"
+            ]
+          },
+          "band_reason": {
+            "type": "string"
+          },
+          "ticket_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    }
+  },
+  "examples": [
+    {
+      "schema_version": "1",
+      "producer": "to-slices",
+      "source_seed": "docs/seeds/20261202-1030-fix-login-redirect.json",
+      "generated_at": "2026-12-02T10:45:00Z",
+      "verdict": "one_pr",
+      "parent_ticket": null,
+      "slices": [
+        {
+          "id": "S1",
+          "title": "Fix login redirect loop",
+          "files": [
+            {
+              "path": "src/auth/redirect.ts",
+              "kind": "modified"
+            },
+            {
+              "path": "src/auth/redirect.test.ts",
+              "kind": "test"
+            }
+          ],
+          "est_code_lines": 40,
+          "est_test_lines": 60,
+          "change": "Fixes the redirect target when a session expires mid-navigation. Adds a guard so the login page never redirects to itself. Covers the case with a regression test.",
+          "predicted_flags": [],
+          "depends_on": [],
+          "floor": false,
+          "first_wave": true,
+          "stack_recommended": null,
+          "score": {
+            "complexity": 2,
+            "explanation": "Small, localized change with a single behavior.",
+            "review_flags": []
+          },
+          "flags": [],
+          "size_label": "S",
+          "review_label": "Quick review",
+          "band": "green",
+          "band_reason": "Under the size threshold with no flags.",
+          "ticket_url": null
+        }
+      ]
+    },
+    {
+      "schema_version": "1",
+      "producer": "to-slices",
+      "source_seed": "docs/seeds/20261202-1100-add-export-pipeline.json",
+      "generated_at": "2026-12-02T11:15:00Z",
+      "verdict": "split",
+      "parent_ticket": {
+        "id": "ENG-1234",
+        "url": "https://linear.app/example/issue/ENG-1234",
+        "drafted": true
+      },
+      "slices": [
+        {
+          "id": "S1",
+          "title": "Add export table migration",
+          "files": [
+            {
+              "path": "app/migrations/0042_export.py",
+              "kind": "new"
+            },
+            {
+              "path": "app/models/export.py",
+              "kind": "new"
+            },
+            {
+              "path": "app/tests/test_export_model.py",
+              "kind": "test"
+            }
+          ],
+          "est_code_lines": 120,
+          "est_test_lines": 80,
+          "change": "Adds the export table and its model. The migration is additive and reversible. Tests cover model defaults and constraints.",
+          "predicted_flags": [
+            "migration"
+          ],
+          "depends_on": [],
+          "floor": true,
+          "first_wave": true,
+          "stack_recommended": null,
+          "score": {
+            "complexity": 3,
+            "explanation": "Schema change that other slices depend on.",
+            "review_flags": [
+              "migration"
+            ]
+          },
+          "flags": [
+            {
+              "name": "migration",
+              "source": "path",
+              "waived": false
+            }
+          ],
+          "size_label": "M",
+          "review_label": "Careful review",
+          "band": "blue",
+          "band_reason": "Floor slice: a migration must land first and cannot be split further.",
+          "ticket_url": null
+        },
+        {
+          "id": "S2",
+          "title": "Add export service",
+          "files": [
+            {
+              "path": "app/services/export.py",
+              "kind": "new"
+            },
+            {
+              "path": "app/tests/test_export_service.py",
+              "kind": "test"
+            }
+          ],
+          "est_code_lines": 140,
+          "est_test_lines": 150,
+          "change": "Adds the service that builds export files from queryset rows. Streams rows to avoid loading all data in memory. Tests cover empty, small and large exports.",
+          "predicted_flags": [],
+          "depends_on": [
+            "S1"
+          ],
+          "floor": false,
+          "first_wave": false,
+          "stack_recommended": null,
+          "score": {
+            "complexity": 2,
+            "explanation": "Self-contained service with moderate logic.",
+            "review_flags": []
+          },
+          "flags": [],
+          "size_label": "M",
+          "review_label": "Standard review",
+          "band": "green",
+          "band_reason": "Within size limits and no flags.",
+          "ticket_url": "https://linear.app/example/issue/ENG-1235"
+        },
+        {
+          "id": "S3",
+          "title": "Expose export endpoint",
+          "files": [
+            {
+              "path": "app/api/export.py",
+              "kind": "new"
+            },
+            {
+              "path": "app/api/urls.py",
+              "kind": "modified"
+            },
+            {
+              "path": "app/tests/test_export_api.py",
+              "kind": "test"
+            }
+          ],
+          "est_code_lines": 220,
+          "est_test_lines": 200,
+          "change": "Adds the export API endpoint and routes it. Enforces permission checks on the requesting firm. Tests cover authorization and response format.",
+          "predicted_flags": [
+            "auth"
+          ],
+          "depends_on": [
+            "S2"
+          ],
+          "floor": false,
+          "first_wave": false,
+          "stack_recommended": {
+            "reason": "Builds directly on S2 and is easiest to review as a stacked PR."
+          },
+          "score": {
+            "complexity": 3,
+            "explanation": "Touches permissions and has two dependencies.",
+            "review_flags": [
+              "auth"
+            ]
+          },
+          "flags": [
+            {
+              "name": "auth",
+              "source": "scorer",
+              "waived": true
+            }
+          ],
+          "size_label": "L",
+          "review_label": "Extra attention",
+          "band": "yellow",
+          "band_reason": "Auth flag waived. Score 3 and size keep this yellow.",
+          "ticket_url": null
+        }
+      ]
+    }
+  ]
+}

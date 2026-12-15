@@ -1,4 +1,4 @@
-"""Tests for scripts/attribution/ci-snapshot-diff.py and the informational test-snapshot workflow."""
+"""Tests for scripts/attribution/ci-snapshot-diff.py and the informational compare job in test.yml."""
 import importlib.util
 import json
 import os
@@ -13,7 +13,7 @@ SHARED = Path(__file__).resolve().parents[2]
 REPO = SHARED.parent
 SCRIPT = SHARED / "scripts" / "attribution" / "ci-snapshot-diff.py"
 POST_SCRIPT = SHARED / "scripts" / "attribution" / "ci-post-snapshot-comment.sh"
-SNAPSHOT_WF = REPO / ".github" / "workflows" / "test-snapshot.yml"
+BASELINE_WF = REPO / ".github" / "workflows" / "test-baseline.yml"
 TEST_WF = REPO / ".github" / "workflows" / "test.yml"
 
 spec = importlib.util.spec_from_file_location("ci_snapshot_diff", SCRIPT)
@@ -67,6 +67,25 @@ def test_cli_prints_json_and_writes_comment_when_changed(tmp_path):
     assert "newbad.sh" not in text
 
 
+def test_test_names_cannot_break_out_of_the_code_span():
+    head = {"a.sh": "pass", "evil`name.sh": "pass", "``x": "pass", "nl\nname.sh": "pass"}
+    comment = csd.build_comment(csd.compare({"a.sh": "pass", "z.sh": "pass"}, head))
+    bullets = [line for line in comment.splitlines() if line.startswith("- ")]
+    assert "- ``evil`name.sh``" in bullets
+    assert "- ``` ``x ```" in bullets
+    assert "- `nl name.sh`" in bullets
+    assert len(bullets) == 4, bullets
+    assert "- `evil`name.sh`" not in bullets
+
+
+def test_snapshot_diff_has_no_single_letter_names():
+    import ast
+    tree = ast.parse(SCRIPT.read_text())
+    short = sorted({node.id for node in ast.walk(tree)
+                    if isinstance(node, ast.Name) and len(node.id) == 1})
+    assert short == [], f"single-letter names: {short}"
+
+
 def test_identical_results_produce_no_comment_text(tmp_path):
     assert csd.build_comment(csd.compare(BASE, dict(BASE))) == ""
     proc, out = run_cli(tmp_path, BASE, dict(BASE))
@@ -112,23 +131,25 @@ def load_yaml(path):
     pytest.skip("no YAML parser available (need PyYAML or ruby)")
 
 
-def test_snapshot_workflow_parses_and_steps_are_continue_on_error():
-    wf = load_yaml(SNAPSHOT_WF)
-    jobs = wf["jobs"]
-    assert jobs, "workflow has no jobs"
-    for name, job in jobs.items():
-        assert job.get("continue-on-error") is True, f"job {name} must be continue-on-error"
-        assert job["steps"]
-        for step in job["steps"]:
-            assert step.get("continue-on-error") is True, f"step {step.get('name')!r} must be continue-on-error"
-    steps = " ".join(str(s.get("run", "")) + str(s.get("uses", "")) for j in jobs.values() for s in j["steps"])
-    assert "RUN_ALL_TESTS_JSON" in steps
+def test_compare_job_never_blocks():
+    job = load_yaml(TEST_WF)["jobs"]["compare"]
+    assert job.get("continue-on-error") is True
+    assert job["needs"] == "test"
+    for step in job["steps"]:
+        assert step.get("continue-on-error") is True, f"step {step.get('name')!r} must be continue-on-error"
+    steps = " ".join(str(s.get("run", "")) + str(s.get("uses", "")) for s in job["steps"])
     assert "ci-snapshot-diff.py" in steps
     assert "upload-artifact" in steps
     assert "ci-post-snapshot-comment.sh" in steps
 
 
-def test_existing_test_workflow_run_all_tests_step_unchanged():
+def test_compare_job_runs_when_tests_fail_but_only_on_pull_requests():
+    cond = load_yaml(TEST_WF)["jobs"]["compare"]["if"]
+    assert "!cancelled()" in cond
+    assert "github.event_name == 'pull_request'" in cond
+
+
+def test_test_step_still_fails_the_check_and_writes_results():
     wf = load_yaml(TEST_WF)
     steps = wf["jobs"]["test"]["steps"]
     run_steps = [s for s in steps if s.get("run", "").strip() == "bash run-all-tests.sh"]
@@ -137,7 +158,42 @@ def test_existing_test_workflow_run_all_tests_step_unchanged():
     assert step["name"] == "Run all tests"
     assert "continue-on-error" not in step
     assert "continue-on-error" not in wf["jobs"]["test"]
-    assert "RUN_ALL_TESTS_JSON" not in TEST_WF.read_text()
+    assert "RUN_ALL_TESTS_JSON" in step["env"]
+
+
+def test_head_results_upload_runs_after_a_failed_suite():
+    steps = load_yaml(TEST_WF)["jobs"]["test"]["steps"]
+    upload = next(s for s in steps if "upload-artifact" in str(s.get("uses", "")))
+    assert upload["with"]["name"] == "test-head"
+    assert "!cancelled()" in upload["if"]
+
+
+def test_only_one_full_suite_run_on_a_pull_request():
+    """The point of this design: nothing runs the suite on the base during a PR."""
+    assert TEST_WF.read_text().count("bash run-all-tests.sh") == 1
+    assert not (REPO / ".github" / "workflows" / "test-snapshot.yml").exists()
+
+
+def test_baseline_runs_on_main_and_never_fails_on_a_red_suite():
+    wf = load_yaml(BASELINE_WF)
+    # YAML 1.1 reads the bare `on` key as true; ruby's JSON output spells that "true".
+    triggers = wf.get("on", wf.get(True, wf.get("true")))
+    assert set(triggers) == {"push"}
+    assert triggers["push"]["branches"] == ["main"]
+    steps = wf["jobs"]["baseline"]["steps"]
+    run = next(s for s in steps if "run-all-tests.sh" in str(s.get("run", "")))
+    assert "|| true" in run["run"]
+
+
+def test_baseline_save_and_compare_restore_share_key_and_path():
+    """A mismatch would fail nothing: every PR would just miss and never compare."""
+    steps = load_yaml(BASELINE_WF)["jobs"]["baseline"]["steps"]
+    save = next(s for s in steps if "actions/cache/save" in str(s.get("uses", "")))
+    restore = next(s for s in load_yaml(TEST_WF)["jobs"]["compare"]["steps"]
+                   if "actions/cache/restore" in str(s.get("uses", "")))
+    assert save["with"]["path"] == restore["with"]["path"]
+    assert save["with"]["key"] == "test-baseline-${{ github.sha }}"
+    assert restore["with"]["key"] == "test-baseline-${{ github.event.pull_request.base.sha }}"
 
 
 def _run_post_with_fake_gh(tmp_path, comment_file, existing_id):
@@ -228,7 +284,7 @@ def test_post_comment_script_patches_stale_comment_when_no_comment_file(tmp_path
 
 
 def _snapshot_steps():
-    return load_yaml(SNAPSHOT_WF)["jobs"]["snapshot"]["steps"]
+    return load_yaml(TEST_WF)["jobs"]["compare"]["steps"]
 
 
 def _step_running(steps, needle):
@@ -253,12 +309,28 @@ def test_comment_step_is_gated_on_compare_step_success():
     assert comment.get("continue-on-error") is True
 
 
-def test_comment_script_runs_from_base_checkout_not_pr_head():
-    """The comment step holds a write token, so it must not execute PR-head code."""
-    comment = _step_running(_snapshot_steps(), "ci-post-snapshot-comment.sh")
-    run = comment["run"]
-    assert "$RUNNER_TEMP/base/claude-code-shared/scripts/attribution/ci-post-snapshot-comment.sh" in run
-    assert "bash claude-code-shared/scripts/attribution/ci-post-snapshot-comment.sh" not in run
+def test_compare_job_checks_out_base_not_pr_head():
+    """The job holds a write token, so it must not execute PR-head code."""
+    checkout = _snapshot_steps()[0]
+    assert "actions/checkout" in checkout["uses"]
+    assert checkout["with"]["ref"] == "${{ github.event.pull_request.base.sha }}"
+    assert checkout["with"]["persist-credentials"] is False
+
+
+def test_compare_job_actions_are_pinned_to_commit_shas():
+    """The write-token job must not float on a tag."""
+    import re
+    for step in _snapshot_steps():
+        if "uses" in step:
+            assert re.search(r"@[0-9a-f]{40}$", step["uses"]), step["uses"]
+
+
+def test_compare_needs_a_baseline_and_upload_needs_a_compare():
+    steps = _snapshot_steps()
+    compare = _step_running(steps, "ci-snapshot-diff.py")
+    assert compare["if"] == "steps.base-results.outputs.cache-hit == 'true'"
+    upload = next(s for s in steps if "upload-artifact" in str(s.get("uses", "")))
+    assert upload["if"] == "steps.compare.outcome == 'success'"
 
 
 def test_post_script_without_gate_would_patch_existing_comment(tmp_path):
@@ -272,7 +344,7 @@ def test_post_script_without_gate_would_patch_existing_comment(tmp_path):
 
 
 def test_workflow_uses_attribution_paths():
-    text = (SHARED.parent / ".github" / "workflows" / "test-snapshot.yml").read_text()
+    text = TEST_WF.read_text()
     assert "claude-code-shared/scripts/attribution/ci-snapshot-diff.py" in text
     assert "claude-code-shared/scripts/attribution/ci-post-snapshot-comment.sh" in text
     assert "scripts/bank" not in text

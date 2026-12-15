@@ -87,7 +87,7 @@ def check_hooks(settings, shared_dir, settings_path):
         os.symlink(shared_dir, os.path.join(home, ".claude-code-shared"))
         work = os.path.join(home, "work")
         os.mkdir(work)
-        env = dict(os.environ, HOME=home, CAPTURE_IDEA_DISABLE="1")
+        env = dict(os.environ, HOME=home, IDEA_SCAN_DISABLE="1")
         for event, matcher, command in iter_hook_commands(settings):
             key = (event, matcher, command)
             if key in seen:

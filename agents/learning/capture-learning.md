@@ -60,7 +60,8 @@ Self-records have `reported_by == improves == skill slug`.
     {"source": "transcript", "ref": "<transcript_path>", "quote": "<verbatim excerpt>"}
   ],
   "escape_point": {"path": "<repo-relative file where the gap lives>", "section": "<nearest heading in that file, or null>"},
-  "confidence": "confirmed"
+  "confidence": "confirmed",
+  "correction_kind": "<grounding | accuracy | completeness | coherence | scope | clarity | validity | process | unsorted>"
 }
 ```
 
@@ -72,6 +73,20 @@ Self-records have `reported_by == improves == skill slug`.
 - `section`: the exact text of the nearest heading in that file, or `null` when no single section is attributable.
 
 This is a proposal. `log-learning.py` validates it before writing: a heading that is not in the file is set to `null`, and a path that does not exist drops the `escape_point`. The learning is still written either way.
+
+### `correction_kind` (required)
+
+What kind of mistake was corrected. Pick one. `log-learning.py` rejects a missing or other value.
+
+- `grounding`: states or assumes something no source supports (invented, unverified, wrongly attributed).
+- `accuracy`: gets a fact wrong (misread, misstated, stale, or the opposite of what is true).
+- `completeness`: leaves out something that should be there (a missed caller, requirement, question or item).
+- `coherence`: parts contradict or do not match each other, or another document.
+- `scope`: does work nobody asked for, or goes past what was asked (overbuilding, extra files or steps).
+- `clarity`: hard to read or follow (vague, ambiguous, verbose, jargon).
+- `validity`: breaks a schema, contract or required format (invalid value, missing required field).
+- `process`: how the work was run, not what it said (wrong branch, worktree mix-up, blocked command, a step never run).
+- `unsorted`: none of the above fits. Use this instead of forcing a kind.
 
 ### Trigger → cause default
 

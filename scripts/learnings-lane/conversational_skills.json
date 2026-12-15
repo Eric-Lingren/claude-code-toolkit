@@ -1,0 +1,4 @@
+{
+  "_doc": "Skills that run as a back-and-forth conversation. Their test cases are next-turn cases: the conversation up to just before a real mistake, and the skill writes only its next message. Every other skill is single-shot (a normal input and output).",
+  "skills": ["grill-me", "grill-with-docs", "run-task-followups", "pr-revise", "prototype"]
+}

@@ -38,6 +38,18 @@ bash ~/.dotfiles/claude-code-shared/scripts/shared/validate-schema.sh \
 ```
 On non-zero exit: STOP. Report stderr to the user. Do not process the file.
 
+## Pre-approved task files (from the live /pr-revise review)
+
+`/pr-revise` ends its review with one push-and-post confirmation, then `review_session.py confirm`
+writes `<run_dir>/relay-tasks.json` (code tasks already `done` with the fix commit, plus reply
+tasks) and hands it to relay after `gxpush` has pushed. That file is the whole hand-off: no
+`/to-seed`, `/to-tasks` or `/dispatch-tasks` in between. When invoked as
+`/relay <task-file>` on such a file (producer `pr-revise`), the user has already approved the
+reply text and the send in the final check, so show each draft and its target, skip the
+approve/edit and `Proceed? (y/n)` prompts of step 3, and go straight to step 4. Every other rule
+still applies: the idempotency check, one POST, post verification, the failure prompt and the
+status write-back in step 5. A file from any other producer keeps both gates.
+
 ## Process
 
 ### 1. Load the task file
@@ -285,6 +297,17 @@ Count each outcome:
   not ready (blocked_by not done), or unprocessed due to abort
 - **failed** — adapter returned `status: "failed"` and user chose skip (or abort triggered)
 - **copy-only** — adapter returned `status: "copy-only"` (non-GitHub channel stubs)
+
+**Write the outcome back.** After each reply task settles, record it on the task file so a
+re-run does not repeat it (relay never edited the file before, so every run looked fresh):
+
+```bash
+python3 ~/.dotfiles/claude-code-shared/scripts/egress/set-reply-status.py <task-file> <task-id> <posted|resolved|copy-only|failed|skipped>
+```
+
+`posted`, `resolved` and `copy-only` become `done`, `failed` becomes `failed`, and `skipped` leaves
+the task `not_started` (step 1 only picks up `not_started`). Run it once per task, right after its
+outcome is known, not at the end.
 
 For `copy-only` tasks the draft was printed by the adapter for manual paste; include those
 in the copy-only count and note them in the table as `copy-only → <draft printed above>`.

@@ -10,17 +10,21 @@ Reads a learning entry as JSON on stdin and prints one tag as JSON on stdout:
 Rules, checked in this order:
 
   regression_of   the learning's escape point (path + section) sits inside a
-                  changed section of a change record for the learning's skill
-                  (improves) merged within the last 60 days. If several match,
+                  changed section of a change record for the learning's target
+                  (improves, matched on the unit kind that fits improves_type,
+                  so a skill learning ignores agent:/script: units of the
+                  same name) merged within the last 60 days. If several match,
                   the newest change wins. A null section or null improves can
                   never get this tag.
                   The window runs back from logging time, because a learning
                   has no observed time. A problem seen before a merge and
                   logged after it can still blame that change. log-learning.py
                   verifies the tag against the diff, which narrows this.
+                  Every stored regression_of change must have merged before
+                  its learning's log time and touched the escape-point section.
   recurrence_of   an already-applied learning (status "applied") has the same
                   cause (and cause_label when cause is "other") and the same
-                  escape point. Until Phase 2 introduces clusters, that
+                  escape point. Learnings have no cluster ids, so that
                   learning's id stands in as the cluster id.
   new_defect      everything else: different path or section, no escape point,
                   or no change record.
@@ -55,6 +59,7 @@ SHARED = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(SHARED / "scripts" / "shared"))
 
 from change_records_path import change_records_path  # noqa: E402
+from unit_kind import touches_unit  # noqa: E402
 
 DEFAULT_CHANGES_DIR = change_records_path()
 DEFAULT_LEARNINGS_FILE = SHARED / "learnings" / "unified-learnings.jsonl"
@@ -98,37 +103,50 @@ def _parse_time(value):
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
-def _is_for_skill(change, improves):
-    """True when the change touched a unit named like the learning's `improves` slug."""
-    for unit in change.get("touched_units") or []:
-        if isinstance(unit, str) and unit.split(":", 1)[-1] == improves:
-            return True
-    return False
+def _is_for_skill(change, learning):
+    """True when the change touched the unit the learning improves (kind from improves_type, then name)."""
+    return touches_unit(change.get("touched_units"), learning.get("improves"), learning.get("improves_type"))
 
 
-def _fix_ids(learning, applied):
+def _cause_key(row):
+    """Cause identity for _same_cause: cause_label only counts when cause is "other"."""
+    cause = row.get("cause")
+    return cause, (row.get("cause_label") if cause == "other" else None)
+
+
+def _index_applied(applied):
+    """Ids of applied learnings (file order) keyed by (escape point, cause key).
+
+    Built once per tag_attribution call so the fix-id and recurrence lookups are
+    dict hits instead of a scan that rebuilds every row's escape point.
+    """
+    index = {}
+    for row in applied or []:
+        if row.get("status") != "applied" or not row.get("id"):
+            continue
+        ep = _escape_point(row)
+        if ep is None:
+            continue
+        index.setdefault((ep, _cause_key(row)), []).append(row["id"])
+    return index
+
+
+def _fix_ids(learning, applied_index):
     """Ids of applied learnings with the same escape point and cause."""
     ep = _escape_point(learning)
     if ep is None:
         return set()
-    return {
-        row["id"]
-        for row in applied or []
-        if row.get("status") == "applied"
-        and row.get("id")
-        and _escape_point(row) == ep
-        and _same_cause(learning, row)
-    }
+    return set(applied_index.get((ep, _cause_key(learning)), ()))
 
 
-def _regression_ref(learning, changes, now, window_days, applied=()):
+def _regression_ref(learning, changes, now, window_days, applied_index=None):
     ep = _escape_point(learning)
     improves = learning.get("improves")
     if ep is None or ep[1] is None or not improves:
         return None
     path, section = ep
     cutoff = now - timedelta(days=window_days)
-    fix_ids = _fix_ids(learning, applied)
+    fix_ids = _fix_ids(learning, applied_index or {})
     best = None
     for change in changes:
         # A change that applied an earlier learning's fix is a recurrence, not a regression.
@@ -138,7 +156,7 @@ def _regression_ref(learning, changes, now, window_days, applied=()):
         merged = _parse_time(change.get("merged_at"))
         if merged is None or merged < cutoff or merged > now:
             continue
-        if not _is_for_skill(change, improves):
+        if not _is_for_skill(change, learning):
             continue
         hit = any(
             isinstance(s, dict)
@@ -151,31 +169,27 @@ def _regression_ref(learning, changes, now, window_days, applied=()):
     return best[1] if best and best[1] else None
 
 
-def _same_cause(a, b):
-    if a.get("cause") != b.get("cause"):
-        return False
-    return a.get("cause") != "other" or a.get("cause_label") == b.get("cause_label")
-
-
-def _recurrence_ref(learning, applied):
+def _recurrence_from_index(learning, applied_index):
     ep = _escape_point(learning)
     if ep is None:
         return None
-    for row in applied:
-        if row.get("status") != "applied" or not row.get("id"):
-            continue
-        if _escape_point(row) == ep and _same_cause(learning, row):
-            return row["id"]
-    return None
+    ids = applied_index.get((ep, _cause_key(learning)))
+    return ids[0] if ids else None
+
+
+def _recurrence_ref(learning, applied):
+    """Id of the first applied learning repeating `learning`, or None when none repeats it."""
+    return _recurrence_from_index(learning, _index_applied(applied))
 
 
 def tag_attribution(learning, changes, applied, now=None, window_days=WINDOW_DAYS):
     """Return the {kind, ref} tag for `learning`."""
     now = now or datetime.now(timezone.utc)
-    ref = _regression_ref(learning, changes, now, window_days, applied)
+    applied_index = _index_applied(applied)
+    ref = _regression_ref(learning, changes, now, window_days, applied_index)
     if ref:
         return {"kind": "regression_of", "ref": ref}
-    ref = _recurrence_ref(learning, applied)
+    ref = _recurrence_from_index(learning, applied_index)
     if ref:
         return {"kind": "recurrence_of", "ref": ref}
     return {"kind": "new_defect", "ref": None}
@@ -184,12 +198,12 @@ def tag_attribution(learning, changes, applied, now=None, window_days=WINDOW_DAY
 def load_changes(changes_dir):
     """Change records under changes_dir; unreadable files are skipped."""
     out = []
-    d = pathlib.Path(changes_dir)
-    if not d.is_dir():
+    changes_path = pathlib.Path(changes_dir)
+    if not changes_path.is_dir():
         return out
-    for p in sorted(d.glob("*.json")):
+    for record_path in sorted(changes_path.glob("*.json")):
         try:
-            rec = json.loads(p.read_text(encoding="utf-8"))
+            rec = json.loads(record_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
         if isinstance(rec, dict):
@@ -200,11 +214,11 @@ def load_changes(changes_dir):
 def load_applied(learnings_file):
     """Learning rows with status "applied"; malformed lines are skipped."""
     out = []
-    p = pathlib.Path(learnings_file)
-    if not p.is_file():
+    learnings_path = pathlib.Path(learnings_file)
+    if not learnings_path.is_file():
         return out
     try:
-        lines = p.read_text(encoding="utf-8").splitlines()
+        lines = learnings_path.read_text(encoding="utf-8").splitlines()
     except OSError:
         return out
     for line in lines:

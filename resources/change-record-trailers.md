@@ -23,17 +23,25 @@ both appear.
   read, and spaces after commas are fine. Do not use any other separator.
 - Ids go into `source_refs` verbatim, so use the id exactly as it appears in its source file.
 - Each id must match `^[A-Za-z0-9._-]{1,80}$`. The writer drops any id that does not (it never sets the lane or reaches `source_refs`), so a trailer with only invalid ids leaves the lane `manual`.
-- The writer reads the trailer from the commit itself (squash merge), from the merge commit
-  message, and from any commit the merge brought in (merge commit). Putting it on the branch
-  commit is enough.
+- Dotfiles PRs are merged with rebase merge only. The writer reads the trailer from each
+  rebased commit on main, which keeps its branch commit's message. Putting it on the branch
+  commit is enough, but each commit gets its own record, so every commit that belongs to a
+  lane needs its own trailer.
 - No other trailer changes the lane.
 
-## Merge vs squash
+## Merge method: rebase only
 
-Hand-made dotfiles PRs land as merge commits (`Merge pull request #95 from ...`). The record
-stores the merge commit as `merged_sha` and its first parent as `base_sha`. A squash-merged PR
-is a single commit on main: that commit is `merged_sha` and its parent is `base_sha`. A
-`(#123)` suffix on a squash subject becomes a `pr:123` entry in `source_refs`.
+Dotfiles PRs are merged with rebase merge only ("Rebase and merge" on GitHub). Every commit
+of the PR lands on main as its own single-parent commit: that commit is `merged_sha` and its
+parent is `base_sha`. A rebased commit has no `(#N)` subject suffix, so its record has no
+`pr:` ref and no CI snapshot, and lane write-back sets no `pr_url`. A theme cluster is still
+one commit: its members share one diff and one `merged_sha`. A direct commit on main is
+recorded the same way when it touches a skill, agent, contract, hook or script: lane `manual`
+unless it carries a trailer.
+
+Older history holds merge commits (`Merge pull request #95 from ...`) and squash commits
+(`Title (#123)`). The writer still reads them: both give a `pr:` ref, and for a merge commit
+it also reads the trailers of the commits it brought in.
 
 ## Example
 

@@ -26,6 +26,7 @@ OVERRIDES = {
     "cause": "requirement_lost_between_docs",
     "cause_label": None,
     "confidence": "confirmed",
+    "correction_kind": "unsorted",
     "trace": {},
 }
 

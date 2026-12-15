@@ -31,22 +31,20 @@ STALE = re.compile(
 ALLOWLIST = [
     ("claude-code-shared/docs/adr/0007-change-records-live-apart-from-the-seed-bank.md",
      "ADR 0007 explains the move, so it names the old paths"),
-    ("docs/seeds/20261103-2223-change-records-apart-from-seed-bank.json",
-     "the seed that describes this move"),
-    ("docs/tasks/20261103-2230-change-records-apart-from-seed-bank.json",
-     "the task file that describes this move"),
-    ("docs/tasks/.logs/20261103-2230-change-records-apart-from-seed-bank/",
-     "trace logs of the task run that did this move"),
+    ("docs/handoffs/",
+     "point-in-time notes; old text is a record of what was true then"),
+    ("docs/archive/",
+     "frozen bundles of consumed seeds, tasks and handoffs; old text is a record of what was true then"),
+    ("docs/tasks/.logs/",
+     "captured task run logs and calibration inputs; old text is a record of what was true then"),
+    ("claude-code-shared/skills/improve-skill-benchmarks/runs/",
+     "recorded eval data; judge reasons and outputs quote the text they graded"),
     ("claude-code-shared/learnings/unified-learnings.jsonl",
      "append-only history; old text is a record of what was said then"),
     ("claude-code-shared/learnings/audit/hook-audit.jsonl",
      "append-only audit history; never rewritten"),
     ("attribution/change-records/",
      "committed records quote old paths in their own diffs and summaries"),
-    ("docs/tasks/20261103-2043-pr-review.json",
-     "left unrewritten on purpose: a run may be using this task file (follow-up to rewrite later)"),
-    ("docs/tasks/.logs/20261103-2043-pr-review.json/",
-     "trace logs of that same task file; left unrewritten with it"),
     ("claude-code-shared/scripts/attribution/rewrite-old-paths.py",
      "the rewriter must spell out the old paths it replaces"),
     ("claude-code-shared/scripts/tests/test_rewrite_old_paths.py",
@@ -75,6 +73,8 @@ DERIVE_ALLOWLIST = [
      "LOG_LEARNING_DOTFILES_DIR names a different repo root, so the helper cannot apply"),
     ("claude-code-shared/scripts/attribution/commit-change-records.sh",
      "CC_CHANGE_RECORDS_REPO names a different repo root, so the helper cannot apply"),
+    ("claude-code-shared/scripts/learnings-lane/lane_writeback.py",
+     "an explicit repo argument names a different repo root, so the helper cannot apply"),
 ]
 
 
@@ -144,12 +144,6 @@ def _has_bank_alias(text):
 def test_real_tree_has_no_stale_paths():
     hits = scan(DOTFILES)
     assert not hits, "stale change-record paths:\n" + "\n".join(hits)
-
-
-def test_umbrella_seed_has_no_seed_bank_briefs():
-    seed = DOTFILES / "docs/seeds/20261103-0105-self-improvement-loop-umbrella.json"
-    for n, line in enumerate(seed.read_text().splitlines(), 1):
-        assert "seed-bank/briefs" not in line, f"{seed.name}:{n}"
 
 
 def test_no_script_derives_records_path_itself():

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Tests for capture/find-dupes.sh. gh is stubbed via a PATH shim; the real gh is never called.
+# Tests for idea/find-dupes.sh. gh is stubbed via a PATH shim; the real gh is never called.
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-SCRIPT="$HERE/../capture/find-dupes.sh"
+SCRIPT="$HERE/../idea/find-dupes.sh"
 
 TMP="$(mktemp -d)"
 trap 'rm -r "$TMP"' EXIT

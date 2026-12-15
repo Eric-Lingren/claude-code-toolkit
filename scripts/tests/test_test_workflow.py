@@ -60,12 +60,61 @@ def test_concurrency_cancels_superseded_runs():
     assert re.search(r"cancel-in-progress:\s*true", block)
 
 
-def test_actions_are_pinned_to_a_version():
+def test_actions_are_pinned_to_a_commit_sha():
     uses = re.findall(r"^\s+uses:\s*(\S+)", _text(), re.M)
     assert uses
-    assert "actions/checkout@v4" in uses
-    for u in uses:
-        assert re.search(r"@v?\d", u), f"{u} is not pinned"
+    for use in uses:
+        # A local action lives in this repo, so the checkout pins it.
+        assert use.startswith("./") or re.search(r"@[0-9a-f]{40}$", use), f"{use} is not pinned to a commit SHA"
+
+
+def _steps_using(action_prefix):
+    """Return the text of every step whose `uses:` starts with action_prefix."""
+    chunks = re.split(r"^\s+- name:", _text(), flags=re.M)[1:]
+    return [chunk for chunk in chunks if re.search(rf"^\s+uses:\s*{re.escape(action_prefix)}", chunk, re.M)]
+
+
+def test_every_checkout_drops_persisted_credentials():
+    steps = _steps_using("actions/checkout@")
+    assert len(steps) >= 3, "expected checkout steps in the test, compare and smoke jobs"
+    for step in steps:
+        assert re.search(r"^\s+persist-credentials:\s*false\s*$", step, re.M), step.splitlines()[0]
+
+
+def _run_scripts():
+    """Yield the body of every `run:` step value (inline or block scalar)."""
+    lines = _text().splitlines()
+    index = 0
+    while index < len(lines):
+        match = re.match(r"^(\s+)run:\s*(.*)$", lines[index])
+        if not match:
+            index += 1
+            continue
+        indent, rest = len(match.group(1)), match.group(2)
+        if rest.startswith(("|", ">")):
+            body = []
+            index += 1
+            while index < len(lines) and (not lines[index].strip() or len(lines[index]) - len(lines[index].lstrip()) > indent):
+                body.append(lines[index])
+                index += 1
+            yield "\n".join(body)
+        else:
+            yield rest
+            index += 1
+
+
+def test_no_expression_expanded_into_run_scripts():
+    scripts = list(_run_scripts())
+    assert scripts
+    for script in scripts:
+        assert "${{" not in script, f"expression expanded into a run script, pass it through env: {script!r}"
+
+
+def test_comment_job_runs_trusted_base_code():
+    """The compare job holds a write token: it must check out the base SHA, not the PR merge ref."""
+    compare = re.search(r"^  compare:\n(.*?)(?=^  \w[\w-]*:\n|\Z)", _text(), re.M | re.S).group(1)
+    assert re.search(r"ref:\s*\$\{\{\s*github\.event\.pull_request\.base\.sha\s*\}\}", compare)
+    assert "pull-requests: write" in compare
 
 
 def test_pytest_is_pinned():

@@ -33,9 +33,16 @@ failures appears after the push.
 
 Before doing anything else, verify CircleCI MCP is available and authenticated.
 
-Call `mcp__circleci__list_skills` (or the equivalent `list_skills` tool in the
-CircleCI MCP server). If the call fails, returns an auth error, or the tool is
-unavailable:
+The CircleCI MCP tool names vary by install. In claude.ai setups they are
+usually `mcp__claude_ai_CircleCI__*` and are deferred, so they must be loaded
+with ToolSearch before they can be called. Run ToolSearch with the query
+`circleci` to resolve the real tool names, and use those names for every call
+in this skill. Do not rely on a hardcoded prefix.
+
+Then call the resolved `list_skills` tool. A transient gateway error from the
+MCP proxy (for example a 502) is not an auth failure, so retry that call once.
+The same single retry applies to every CircleCI MCP call in this skill. If the
+call still fails, returns an auth error, or the tool is unavailable:
 
 **Hard refuse. Print:**
 
@@ -62,7 +69,7 @@ playbook so you follow its prescribed ordering throughout the run.
 
 ```
 list_skills  →  find the skill named "debug-failing-run" (or closest match)
-get_skill(name="debug-failing-run")  →  read and internalize its steps
+get_skill(skill="debug-failing-run")  →  read and internalize its steps
 ```
 
 Keep this playbook active throughout Steps 3–4. If CircleCI MCP has no such
@@ -117,14 +124,34 @@ list_run_workflows(run_id)       → identify all workflows
 list_workflow_jobs(workflow_id)  → for each workflow, find FAILED jobs
   ↓
 for each failing job:
-  get_job(job_number)            → metadata (step breakdown, timing)
-  get_job_logs(job_number)       → full log output
-  list_job_tests(job_number)     → test results if available (pytest, vitest)
+  get_job(job_number)            → only if needed, see oversized note below
+  get_job_logs(job_number)       → bounded log output, see oversized note below
+  list_job_tests(job_number)     → optional, see note below
 ```
 
 Collect all failing jobs before moving to Step 4. Do not fix one job at a time
 in isolation — gather the complete failure picture first, then diagnose together
 to avoid conflicting fixes.
+
+**Oversized output:** `get_job` and `get_job_logs` can exceed the token limit.
+Prefer bounded calls: pass step numbers and `tail_lines` to `get_job_logs` and
+`list_job_tests` where the tool accepts them. `get_job` returns every step's
+full command, so call it only for details the bounded calls cannot give you,
+such as the step numbers themselves.
+When the tool saves the output to a file, do not read the whole file. Use `jq`
+on the saved file to pull out only the failing step and its error message.
+
+**Step metadata caveat:** A step's `exit_code` and `outcome` fields can disagree
+with its log. In one Playwright job, the step reported `exit_code=0` and
+`outcome='succeeded'` while its log showed 2 test failures and exit code 1.
+Treat those fields as a hint. Before declaring a step passed or failed, read
+that step's log with a bounded `get_job_logs` call. You do not need to read the
+log of every step, only the steps you are making a claim about. If the log is
+unavailable, report that step's status as unconfirmed rather than passed.
+
+**list_job_tests caveat:** For frontend (vitest) jobs it can return large DOM
+dumps with no usable error. If the first result looks like that, skip it and
+reproduce the failure locally instead.
 
 **If no runs are found** for the current branch: stop and report that no
 CircleCI run was found for branch `<branch>`. The user may need to push first.
@@ -164,6 +191,12 @@ configuration decisions, or migration files. A fix is **mechanical** if it is
 deterministic and reviewable without context (auto-fixable lint, type annotation
 insertion, lockfile regeneration).
 
+**Time-bomb check:** If a test fails in CI but passes on older runs, or the
+failure depends on the date, look for wall-clock-dependent fixtures. A common
+case is a fixture date equal to today (for example `due_date`) while the code
+under test rejects or disables dates before `Date.now()`. Compare fixture
+dates against today's date before assuming the code is broken.
+
 ---
 
 ## Step 5: Apply fixes
@@ -185,6 +218,11 @@ snapshot to accept "new untracked rules."
 
 - **lint**: Apply the auto-fix command for the linter if available (ruff check
   --fix, biome check --apply), then manually fix any remaining violations.
+  For `noUselessFragments`, first confirm the fragment is cosmetic. If the
+  immediate parent calls `React.Children.only()` or otherwise requires a single
+  child, as Formik can, removing the fragment may break the render. In that case
+  keep it and add a targeted `biome-ignore` comment that states the reason. This
+  is a narrow exception to the hard rule above, so flag it as semantic.
 - **type error**: Add or correct type annotations, fix import paths, adjust
   signatures.
 - **test failure**: Fix the code under test OR (if test expectations are wrong)
@@ -221,12 +259,64 @@ Run local verification only for CI steps that existing hooks do not cover.
 | Failure type fixed | Verification command |
 |---|---|
 | Python test failure | `python -m pytest <affected test file(s)> -x` |
-| Type error (Python) | `python -m pyright <affected file(s)>` |
+| Type error (Python) | `pyright --level error -p pyrightconfig-ci.json --pythonpath .venv/bin/python <affected file(s)>` (run from repo root) |
 | Type error (TS) | `npx tsc --noEmit` in the frontend workspace |
-| Frontend test failure | `npx vitest run <affected test file(s)>` |
+| Frontend test failure | `pnpm exec vitest run <affected test file(s)>` |
 | Migration check | `python manage.py migrate --check` and `python manage.py check --deploy` |
 | Migration rollback | `python manage.py migrate <app> <prev_migration>` then forward again |
 | Nextjs build error | `npx next build` (only if the failure was in the build step) |
+
+Use the repo's own package runner (for example `pnpm exec`) rather than `npx`
+when the repo uses pnpm. `npx vitest` can print nothing in such repos. Avoid
+GNU-only commands such as `timeout`, which is missing on macOS by default.
+
+Where possible, reproduce the exact CI step that failed (same config file,
+flags, and interpreter), taken from the job logs or `.circleci/config.yml`. If
+the CI command differs from the table above, prefer the CI command.
+
+**Biome version preflight:** Before running biome locally to reproduce a CI
+lint or format error, compare its version to the one pinned in the lockfile.
+A symlinked `node_modules` in a worktree can resolve a different version than
+CI installs.
+
+```bash
+pnpm exec biome --version
+grep -n '@biomejs/biome' pnpm-lock.yaml
+```
+
+If the job logs show the version CI used, compare against that instead. If the
+versions differ, stop the local biome run and do not act on its output, since
+it can report false format errors. Treat the CI log as the source of truth and
+note the mismatch in the Step 8 summary.
+
+**Next build preflight:** Before running `next build` in a worktree, check
+whether `node_modules` is symlinked, at the repo root and in the frontend
+workspace.
+
+```bash
+test -L node_modules && echo "node_modules is symlinked"
+```
+
+If it is, warn that a Turbopack build is likely to crash on the symlink. Skip
+the build instead of debugging that crash, and record the skip and its reason
+in the Step 8 summary. As with the Python preflight below, a skip does not
+block the push, but it is not a pass. If the skipped build covers a fix, mark
+that fix as unverified.
+
+**Python preflight:** Before running pytest, check that the worktree has a venv
+with the interpreter the repo requires. That may be Python 3.14, so confirm the
+version from `.python-version` or the CI image.
+
+```bash
+.venv/bin/python --version
+```
+
+If the venv is missing or on the wrong version, do not fall back to system
+python. It can fail with import errors such as `ModuleNotFoundError` for
+`annotationlib`, which say nothing about the fix. Skip pytest and record the
+skip and its reason in the Step 8 summary. A skip does not block the push, but
+it is not a pass. If the skipped tests cover a semantic fix, mark that fix as
+unverified.
 
 Run only the verification commands relevant to the failure types you fixed. If
 verification fails: **stop. Do not push.** Print:
@@ -258,6 +348,19 @@ that.
 
 If gxpush exits non-zero: stop and surface the full output to the user. Do not
 retry automatically.
+
+**Post-push check:** Scan the combined output (stdout and stderr) of gxpush
+for the text `has multiple values`. Git prints this when a branch has
+duplicate `branch.<name>.remote` or `branch.<name>.merge` entries. If it
+appears, report the warnings to the user immediately, even if the push
+succeeded. Duplicate entries can make a later native `git push` fail with
+"multiple upstream branches".
+
+Suggest that the user inspect the entries with
+`git config --get-all branch.<name>.merge`, remove them with
+`git config --unset-all branch.<name>.merge` (same for `.remote`), then
+re-set the upstream with `git branch --set-upstream-to`. Do not run the
+cleanup for them.
 
 ---
 

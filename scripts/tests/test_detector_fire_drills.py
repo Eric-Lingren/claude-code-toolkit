@@ -67,7 +67,7 @@ BASE_LEARNING = {
     "lesson": "Always repro first.",
     "fix": "Make repro mandatory.",
     "evidence": [{"source": "artifact", "ref": "docs/x.json", "quote": "q"}],
-    "confidence": "candidate",
+    "confidence": "candidate", "correction_kind": "unsorted",
 }
 
 
@@ -90,6 +90,27 @@ print(json.dumps({"verdict": "pass", "confidence": "confirmed", "reason": "stub:
 
 NOTIFY_STUB = """#!/bin/bash
 printf '%s\\n' "$*" >> "$DRILL_NOTIFY_LOG"
+"""
+
+# Runs a script with datetime.now() pinned to DRILL_CLOCK (ISO, UTC). log-learning.py stamps
+# rows with the live clock; pinning it to the lab clock keeps the row timestamps in the same
+# ISO week as the lab's merge dates and usage snapshots, even if a run straddles a week boundary.
+CLOCK_SHIM = """import datetime, os, runpy, sys
+_real = datetime.datetime
+_pinned = _real.fromisoformat(os.environ["DRILL_CLOCK"])
+
+
+class _Pinned(_real):
+    @classmethod
+    def now(cls, tz=None):
+        return _pinned if tz is None else _pinned.astimezone(tz)
+
+
+datetime.datetime = _Pinned
+script = sys.argv[1]
+sys.argv = sys.argv[1:]
+sys.path.insert(0, os.path.dirname(script))
+runpy.run_path(script, run_name="__main__")
 """
 
 POISON_SHIM = """#!/bin/bash
@@ -164,6 +185,8 @@ class Lab:
         for name in ("claude", "gh"):
             (bin_dir / name).write_text(POISON_SHIM)
             (bin_dir / name).chmod(0o755)
+        self.clock_shim = self.root / "clock-shim.py"
+        self.clock_shim.write_text(CLOCK_SHIM)
         self.judge = self.root / "judge-stub.py"
         self.judge.write_text(JUDGE_STUB)
         self.notifier = self.root / "notify-stub.sh"
@@ -241,8 +264,10 @@ class Lab:
     def log(self, **overrides):
         """Run log-learning.py on BASE_LEARNING + overrides; return the row it wrote."""
         payload = {**BASE_LEARNING, **overrides}
-        proc = subprocess.run([sys.executable, str(LOG_LEARNING)], input=json.dumps(payload),
-                              env=self._env(), capture_output=True, text=True)
+        env = {**self._env(), "DRILL_CLOCK": self.now.isoformat()}
+        proc = subprocess.run([sys.executable, str(self.clock_shim), str(LOG_LEARNING)],
+                              input=json.dumps(payload), env=env,
+                              capture_output=True, text=True)
         assert proc.returncode == 0, proc.stderr
         return json.loads(self.learnings_file.read_text().splitlines()[-1])
 
@@ -494,6 +519,14 @@ class TestDrillsAreHermetic:
         env = lab._env()
         assert env["LOG_LEARNING_JUDGE_CMD"].endswith("judge-stub.py")
         assert env["DRIFT_ALERT_NOTIFY_CMD"].endswith("notify-stub.sh")
+
+    def test_logged_rows_follow_the_lab_clock_not_the_wall_clock(self, lab):
+        # A lab clock a week off the wall clock stands in for a run that straddles an
+        # ISO-week boundary: the written row must still land in the lab's week.
+        lab.now = lab.now - timedelta(days=7)
+        row = lab.log(**IN_CHANGED_SECTION)
+        written = datetime.strptime(row["timestamp"], "%Y-%m-%dT%H:%M:%SZ")
+        assert _iso_week(written) == lab.week
 
     def test_poison_shims_catch_a_real_model_or_gh_call(self, lab):
         subprocess.run(["claude", "-p", "x"], env=lab._env(), capture_output=True)

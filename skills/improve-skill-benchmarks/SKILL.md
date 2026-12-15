@@ -2,7 +2,7 @@
 name: improve-skill-benchmarks
 description: >
   Self-improving skill evaluator. Runs a target skill against synthetic scenarios,
-  scores output with 5-tier rubric via multi-judge LLM panel, and iteratively improves
+  scores output with pass/fail assertions via multi-judge LLM panel, and iteratively improves
   the skill through a learning loop. Also analyzes skill structure for optimization
   opportunities. Use when user says "improve skill", "eval skill", "run evals",
   "optimize skill", "self-improve", or invokes /improve-skill-benchmarks.
@@ -40,7 +40,27 @@ Run the scaffold script to check/create the runs directory:
 Then check for `<runs-dir>/eval.json`.
 
 - If it exists and `--reset` was NOT passed, skip to **Step 4**.
-- Otherwise, proceed to **Step 3**.
+- Otherwise, run **Step 2b** first.
+
+## Step 2b: Eval from real learnings (eligible skills)
+
+A skill with enough real corrections gets its eval built from them, not from a synthetic scaffold. The stages and their stop rules live in one script. Run it for the plan. It is free, runs a fresh preflight and never starts a paid stage:
+
+```bash
+python3 ~/.dotfiles/claude-code-shared/scripts/learnings-lane/eval_onboard.py <skill-name> next
+```
+
+Read the JSON it prints and act on `stage`:
+
+- `eligible` is false: the skill has too few real corrections. Proceed to **Step 3**.
+- `apply`: not enough learnings with a fix commit yet. Show `summary` and `next_steps`, then tell the user to run `/improve-skill-learnings` on this skill first (each applied learning gets its own fix commit). Stop.
+- `canary` or `full`: show `summary`, `expected_admitted`, `estimated_usd` and any `warnings`. Ask one question: "Run the <stage> now for about <estimated_usd> USD? (y/n)". Run `command` only on yes, in the background (a canary takes about 20 minutes, a full rebuild about 1.5 hours). The Mac must stay awake and plugged in. When it finishes, print its JSON verdict in plain English, then run `next` again and report the new `summary`.
+- `fix`: the last canary found a fault that would waste a full rebuild. Show `summary`, and the cases in `runs/<skill-name>/onboard/canary-latest.json`. Stop. Fixing the case or assertion writer is a separate code change.
+- `decide`: the full rebuild finished below the bar or with an untrusted judge. Show `summary`. When it asks the user to lower the bar or mark the eval provisional, ask that question. Stop.
+- `done`: the eval is accepted. Skip to **Step 4**.
+- A non-empty `warnings` list on a paid stage (for example a missing `SOURCE_DOC_SCHEMAS` entry): show it before asking, and recommend fixing it first.
+
+Never run `canary` or `full` with `--force` unless the user asks for it by name.
 
 ## Step 3: Scaffold eval.json
 
@@ -48,17 +68,19 @@ This step creates the evaluation definition. Two phases.
 
 ### Phase A: Auto-generate from SKILL.md
 
-Read the target SKILL.md and extract every concrete behavioral rule, constraint, or requirement. For each one, create a candidate assertion with a 5-tier rubric. See `resources/eval-json-example.md` for the assertion and scenario JSON formats.
+Isolation: assertions are written here from the SKILL.md, but at run time judges never see SKILL.md. Each judge gets the test case input, the output and one pass/fail assertion (3 judges per assertion, 2 of 3 decides), so write every assertion description as a self-contained yes/no property that needs no SKILL.md to evaluate.
 
-Each rubric tier must be specific and anchored to observable behavior. No vague language like "mostly" or "partially."
+Read the target SKILL.md and extract every concrete behavioral rule, constraint, or requirement. For each one, create a candidate pass/fail assertion: one yes/no property of the output, with a `description`, `scope`, `correction_kind` and `correction_ids`, and no rubric. See `resources/eval-json-example.md` for the assertion and scenario JSON formats.
+
+Each assertion description must be specific and anchored to observable behavior, checkable as pass or fail. No vague language like "mostly" or "partially." Where a rule can be checked mechanically, add a `check` (regex, JSON schema or command) instead of relying on judges.
 
 Each assertion may include two optional scoring fields:
 - `weight` (number, default `1.0`): multiplier applied to the assertion's score when computing the weighted average. Use `2.0` for critical behaviors, `0.5` for low-priority style checks.
 - `hard_gate` (boolean, default `false`): if `true`, a score of 25 or below on this assertion forces the entire scenario score to zero, regardless of other cells. Use for must-never-fail behaviors (e.g. schema validation, no-fabrication).
 
-Built-in assertions always use weight `1.0` and `hard_gate: false`.
+An assertion may instead carry an optional `check` field (regex, JSON schema or command). It is scored by `scripts/eval_checks.py` with no judge call; see `resources/eval-json-example.md`. Use it only for deterministic requirements. A command check runs whatever eval.json names, so eval.json is trusted input.
 
-**Always include the 3 built-in consistency assertions.** Read them from `resources/builtin-assertions.md` in this skill's directory. The exact names are `number_consistency`, `no_contradictions`, `plan_cohesion`. Never rename or substitute them. Copy the EXACT rubric descriptions from `resources/builtin-assertions.md` verbatim. Never adapt rubric text to the target skill domain context.
+Consistency checks (`number_consistency`, `no_contradictions`, `plan_cohesion`) are templates, not forced entries. See `resources/builtin-assertions.md`. At rebuild, keep a template for a skill only when that skill's real corrections back it, and send it through the general-assertion review like any other assertion.
 
 Also generate 5 synthetic scenarios. Each scenario should:
 - Be a realistic task the skill would handle
@@ -69,7 +91,7 @@ Also generate 5 synthetic scenarios. Each scenario should:
 
 Present the auto-generated assertions and scenarios to the user. Ask exactly these 2 questions:
 
-1. "Here are the assertions and rubrics I extracted. Any behaviors I missed? Any rubric anchors need adjustment?"
+1. "Here are the pass/fail assertions I extracted. Any behaviors I missed? Any assertion descriptions need adjustment?"
 2. "Here are the 5 scenarios. Do these cover enough variety?"
 
 Do not ask additional questions. Incorporate feedback, then write the final eval.json to `<runs-dir>/eval.json`.
@@ -92,11 +114,12 @@ Initialize iteration counter at 1. Max iterations: 3.
 
 Spawn one Agent (subagent_type: "general-purpose", model: "sonnet") per iteration using the role defined in `resources/iteration-runner-prompt.md`. Pass it:
 - `SKILL_MD`: current SKILL.md contents
-- `LEARNINGS_MD`: current learnings.md contents (empty string if none)
 - `EVAL_JSON`: full eval.json object
 - `ITERATION`: current iteration number
 
-The iteration runner internally executes all scenario simulations (sonnet), all judge panels (haiku), and the consistency cross-check (sonnet). It returns a compact JSON object: `{iteration, cell_scores[], failure_reasons[]}`.
+The iteration runner internally executes all scenario simulations (sonnet), and all judge panels (haiku). Assertions with a `check` are scored by `scripts/eval_checks.py` instead of the panel. It returns a compact JSON object: `{iteration, cell_scores[], failure_reasons[]}`.
+
+Isolation (build the prompts with `scripts/assemble_prompts.py`): the simulator sees only SKILL.md and one test case input; judges see only the input, output and one assertion; learnings.md goes to the rewriter only. The rewriter (Step 4d-4e) and the simulator never see held-out test cases (`held_out: true`) or their results; use `assemble_prompts.py rewriter` to build the rewriter's input. A fix counts only once it is edited into SKILL.md.
 
 Session model receives only this compact JSON. Raw scenario execution outputs do not accumulate in session context. For every entry in `failure_reasons`, show the reason string in the iteration report. Do not skip, even when the cause is obvious from the scenario context.
 
@@ -119,7 +142,7 @@ Build a report with:
 
 #### 4d: Update learnings.md
 
-For each cell scoring 50 or below, append a dated entry to `<runs-dir>/learnings.md`:
+learnings.md holds judge-derived fix notes. Only tuning-set cells (not held-out) produce entries. For each tuning cell scoring 50 or below, append a dated entry to `<runs-dir>/learnings.md`:
 
 ```markdown
 ## <date> - Iteration <N>
@@ -129,6 +152,8 @@ For each cell scoring 50 or below, append a dated entry to `<runs-dir>/learnings
 #### 4e: Check for promotions
 
 Review scores.json history. If any assertion has scored 25 or below in 2 consecutive iterations (current + previous, can span runs), promote the fix:
+
+Pass the rewriter its input from `scripts/assemble_prompts.py rewriter`: SKILL.md, learnings.md and tuning cases with their results, with held-out cases and results dropped.
 
 1. Read current SKILL.md
 2. Identify where the improvement should be inserted
@@ -212,7 +237,7 @@ Display results to the user with exactly these 9 sections:
 ## Important rules
 
 - Run all iterations autonomously. Do not pause for user approval between iterations.
-- Only pause during Step 3 (eval scaffolding) to get user input on assertions, rubrics, and scenarios.
+- Only pause during Step 3 (eval scaffolding) to get user input on assertions and scenarios.
 - Use `model: "haiku"` for judge subagents to minimize token cost.
 - Use `model: "sonnet"` for skill execution subagents for balanced quality/cost.
 - Spawn all 3 judges for a cell in parallel.
@@ -222,7 +247,7 @@ Display results to the user with exactly these 9 sections:
 - When editing SKILL.md for promotions, make minimal surgical changes. Do not rewrite the whole file.
 - If learnings.md does not exist, create it on first write.
 - If scores.json does not exist, create it with an empty `runs` array.
-- Keep judge prompts minimal. The judge scores against rubric anchors only.
+- Keep judge prompts minimal. Each judge votes pass or fail on the assertion description only.
 
 <!-- learning-capture:start -->
 Read and execute `~/.dotfiles/claude-code-shared/resources/learning-capture.md`.

@@ -77,7 +77,7 @@ If a seed path is known (from `seed_path` or from `tasks_path.source.ref`), rout
 
 ### Layer 4: Code diff
 
-If `pr_url` or `branch` is provided, run `git log --oneline origin/main..<branch>` or inspect the PR context. Look at what changed. If the criterion was in the seed and tasks but the implementation deviated, the escape point is at the implementation layer (run-tasks, tdd, or the implementing skill).
+If `pr_url` or `branch` is provided, run `git log --oneline origin/main..<branch>` or inspect the PR context. Look at what changed. If the criterion was in the seed and tasks but the implementation deviated, the escape point is at the implementation layer (build-code, tdd, or the implementing skill).
 
 ## Step 2 — Identify the escape point
 
@@ -85,11 +85,23 @@ From the chain walk, identify the SINGLE earliest escape point: the first layer 
 
 Map the escape point to a slug:
 - Criterion present in seed, absent from tasks → escape point is `to-tasks` skill
-- Criterion present in tasks, absent from implementation → escape point is `run-tasks` or `tdd`
+- Criterion present in tasks, absent from implementation → escape point is `build-code` or `tdd`
 - Criterion never in seed → escape point may be `grill-me`, `grill-with-docs`, or null (never elicited)
 - Criterion present everywhere but implementation wrong → escape point is the implementing skill
 
-If you cannot identify a specific escape point (scaffolding is gone, no seed, no tasks file), set `improves: null` and `confidence: candidate`.
+If the walk finds no single escape point, still name an owner: use the gate that should catch the bug class (next subsection) with `confidence: candidate`. Do not default to null.
+
+`improves: null` is allowed only when the trace is truly gone (scaffolding is gone, no seed, no tasks file, and the transcript gives nothing to walk). In that case set `improves: null` and `confidence: candidate`, and begin `why_missed` with `trace gone:` followed by what is missing. A record with `improves: null` and no `trace gone:` statement is invalid: pick the gate instead.
+
+### Name the gate when no single escape point exists
+
+Classify the bug class, then set `improves` to the gate that should have caught it:
+
+- Missing requirement or missing acceptance criterion: `to-seed` or `to-tasks` (`to-seed` if the need was never captured from the conversation, `to-tasks` if it was in the seed but not turned into a task or criterion).
+- Pattern a reviewer should flag: `pr-code-review`, proposed as a checklist rule in its SKILL.md.
+- Pattern the code writer should avoid: `tdd` or `build-code` (`tdd` for a test or design habit, `build-code` for a task-execution step).
+
+Set `improves_type: skill` and write `lesson` as the rule that gate should add. When the gate's SKILL.md path is known, it is the `escape_point` path.
 
 ### Propose `escape_point`
 
@@ -120,7 +132,7 @@ Apply the demote-on-doubt rule:
 
 - If you can point at a specific artifact quote confirming the escape point: set `confidence: confirmed`
 - If the attribution is inferred or the chain has gaps: set `confidence: candidate`
-- If you genuinely cannot attribute to a specific skill: set `improves: null` (record is still useful as a process-level observation)
+- If you cannot attribute to a specific escape point: name the gate for the bug class (Step 2), still `confidence: candidate`. Use `improves: null` only when the trace is truly gone, with `why_missed` starting `trace gone:`
 
 **Never blame a specific target you cannot support with an artifact quote or strong inference. A candidate record is better than a fabricated confirmed one.**
 
@@ -132,13 +144,13 @@ Construct the full v2 attribution record (without server-injected fields):
 {
   "type": "attribution",
   "reported_by": "<slug of the calling skill>",
-  "improves": "<slug of the escape-point skill, or null>",
+  "improves": "<slug of the escape-point skill or the gate for the bug class; null only when the trace is truly gone>",
   "improves_type": "skill",
   "escape_point": {"path": "<repo-relative path of the escape-point file>", "section": "<nearest heading text, or null>"},
   "cause": "<from cause list>",
   "cause_label": "<snake_case if cause is 'other', else null>",
   "problem": "<what went wrong — run-scoped, observable>",
-  "why_missed": "<why the escape point did not catch this>",
+  "why_missed": "<why the escape point did not catch this; starts with `trace gone:` when improves is null>",
   "lesson": "<general reusable rule for the escape-point skill>",
   "fix": "<concrete edit to improve the escape-point skill, or null>",
   "evidence": [
@@ -155,9 +167,22 @@ Construct the full v2 attribution record (without server-injected fields):
     "pr": "<pr_url if provided, else omit>",
     "branch": "<branch if provided, else omit>"
   },
-  "confidence": "confirmed|candidate"
+  "confidence": "confirmed|candidate",
+  "correction_kind": "<grounding | accuracy | completeness | coherence | scope | clarity | validity | process | unsorted>"
 }
 ```
+
+`correction_kind` is required: the kind of mistake that was corrected. Pick one. `log-learning.py` rejects a missing or other value.
+
+- `grounding`: states or assumes something no source supports (invented, unverified, wrongly attributed).
+- `accuracy`: gets a fact wrong (misread, misstated, stale, or the opposite of what is true).
+- `completeness`: leaves out something that should be there (a missed caller, requirement, question or item).
+- `coherence`: parts contradict or do not match each other, or another document.
+- `scope`: does work nobody asked for, or goes past what was asked (overbuilding, extra files or steps).
+- `clarity`: hard to read or follow (vague, ambiguous, verbose, jargon).
+- `validity`: breaks a schema, contract or required format (invalid value, missing required field).
+- `process`: how the work was run, not what it said (wrong branch, worktree mix-up, blocked command, a step never run).
+- `unsorted`: none of the above fits. Use this instead of forcing a kind.
 
 `escape_point` is optional: drop the key when Step 2 produced no path. The draft passes through the judge to `log-learning.py` unchanged.
 

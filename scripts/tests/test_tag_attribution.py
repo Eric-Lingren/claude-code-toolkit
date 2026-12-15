@@ -32,7 +32,7 @@ BASE_LEARNING = {
     "lesson": "Always repro first.",
     "fix": "Make repro mandatory.",
     "evidence": [{"source": "artifact", "ref": "docs/x.json", "quote": "q"}],
-    "confidence": "candidate",
+    "confidence": "candidate", "correction_kind": "unsorted",
     "escape_point": {"path": "skills/debug/SKILL.md", "section": "## Instrument"},
 }
 
@@ -84,6 +84,51 @@ class TestRegressionOf:
         assert tag(BASE_LEARNING, [other])["kind"] == "new_defect"
 
 
+class TestUnitKind:
+    """Skill matching follows the learning's improves_type: skill:, agent: or contract: prefix."""
+
+    def test_characterization_same_kind_and_name_matches(self):
+        # A change whose unit has the same kind and name as the learning's target matches.
+        assert tag(BASE_LEARNING, [_change(5, [_sec()], unit="skill:debug")])["kind"] == "regression_of"
+
+    def test_characterization_other_name_never_matches(self):
+        assert tag(BASE_LEARNING, [_change(5, [_sec()], unit="skill:debugger")])["kind"] == "new_defect"
+        assert tag(BASE_LEARNING, [_change(5, [_sec()], unit="agent:debugger")])["kind"] == "new_defect"
+
+    def test_skill_learning_ignores_agent_unit_of_same_name(self):
+        assert tag(BASE_LEARNING, [_change(5, [_sec()], unit="agent:debug")])["kind"] == "new_defect"
+
+    def test_skill_learning_ignores_script_unit_of_same_name(self):
+        assert tag(BASE_LEARNING, [_change(5, [_sec()], unit="script:debug")])["kind"] == "new_defect"
+
+    def test_agent_learning_matches_agent_unit_only(self):
+        learning = {**BASE_LEARNING, "improves_type": "agent"}
+        assert tag(learning, [_change(5, [_sec()], unit="agent:debug")])["kind"] == "regression_of"
+        assert tag(learning, [_change(5, [_sec()], unit="skill:debug")])["kind"] == "new_defect"
+
+    def test_contract_learning_matches_contract_unit_only(self):
+        learning = {**BASE_LEARNING, "improves_type": "contract"}
+        assert tag(learning, [_change(5, [_sec()], unit="contract:debug")])["kind"] == "regression_of"
+        assert tag(learning, [_change(5, [_sec()], unit="script:debug")])["kind"] == "new_defect"
+
+    def test_process_learning_never_matches_skill_unit(self):
+        learning = {**BASE_LEARNING, "improves_type": "process"}
+        assert tag(learning, [_change(5, [_sec()], unit="skill:debug")]) == {"kind": "new_defect", "ref": None}
+
+    def test_learning_without_improves_type_never_matches_skill_unit(self):
+        learning = {key: value for key, value in BASE_LEARNING.items() if key != "improves_type"}
+        assert tag(learning, [_change(5, [_sec()], unit="skill:debug")]) == {"kind": "new_defect", "ref": None}
+
+    def test_learning_with_null_improves_type_never_matches_skill_unit(self):
+        learning = {**BASE_LEARNING, "improves_type": None}
+        assert tag(learning, [_change(5, [_sec()], unit="skill:debug")]) == {"kind": "new_defect", "ref": None}
+
+    def test_change_touching_both_kinds_matches_on_the_right_one(self):
+        ch = _change(5, [_sec()], unit="agent:debug")
+        ch["touched_units"] = ["agent:debug", "skill:debug"]
+        assert tag(BASE_LEARNING, [ch])["kind"] == "regression_of"
+
+
 class TestNewDefect:
     def test_no_change_records(self):
         assert tag(BASE_LEARNING) == {"kind": "new_defect", "ref": None}
@@ -127,6 +172,50 @@ class TestNewDefect:
         assert tag(BASE_LEARNING, [ch])["kind"] == "new_defect"
 
 
+class TestLogTimeClock:
+    """The regression window runs back from the learning's log time (the `now` the
+    tagger is given), not from observed_at or session start, and not from the wall clock."""
+
+    def test_change_merged_before_log_time_is_regression(self):
+        res = tag(BASE_LEARNING, [_change(1, [_sec()])])
+        assert res == {"kind": "regression_of", "ref": "chg-a1b2c3d4e5f6"}
+
+    def test_change_merged_after_log_time_is_not_regression(self):
+        assert tag(BASE_LEARNING, [_change(-1, [_sec()])]) == {"kind": "new_defect", "ref": None}
+
+    def test_same_change_flips_with_log_time(self):
+        merged = _change(0, [_sec()])
+        before = NOW - timedelta(hours=1)
+        after = NOW + timedelta(hours=1)
+        module = _load()
+        assert module.tag_attribution(BASE_LEARNING, [merged], [], before)["kind"] == "new_defect"
+        assert module.tag_attribution(BASE_LEARNING, [merged], [], after)["kind"] == "regression_of"
+
+    def test_window_counts_from_log_time_not_wall_clock(self):
+        # Logged long before the wall clock: a change 10 days older than the log time
+        # is far outside a wall-clock window but inside the window of the log time.
+        logged = datetime(2020, 1, 15, tzinfo=timezone.utc)
+        change = {**_change(0, [_sec()]), "merged_at": (logged - timedelta(days=10)).isoformat()}
+        assert _load().tag_attribution(BASE_LEARNING, [change], [], logged)["kind"] == "regression_of"
+
+    def test_cli_now_sets_log_time(self, tmp_path):
+        changes = tmp_path / "changes"
+        changes.mkdir()
+        (changes / "chg-a1b2c3d4e5f6.json").write_text(json.dumps(_change(0, [_sec()])))
+
+        def run(now):
+            res = subprocess.run(
+                [sys.executable, str(TAGGER), "--changes-dir", str(changes),
+                 "--learnings-file", str(tmp_path / "missing.jsonl"), "--now", now.isoformat()],
+                input=json.dumps(BASE_LEARNING), capture_output=True, text=True,
+            )
+            assert res.returncode == 0, res.stderr
+            return json.loads(res.stdout)["kind"]
+
+        assert run(NOW - timedelta(days=1)) == "new_defect"
+        assert run(NOW + timedelta(days=1)) == "regression_of"
+
+
 def _applied(id_="11111111-1111-4111-8111-111111111111", **over):
     row = {**BASE_LEARNING, "id": id_, "status": "applied"}
     row.update(over)
@@ -164,6 +253,47 @@ class TestRecurrenceOf:
     def test_regression_takes_precedence(self):
         got = tag(BASE_LEARNING, [_change(5, [_sec()])], [_applied()])
         assert got["kind"] == "regression_of"
+
+    def test_applied_rows_scanned_once_per_tag_call(self, monkeypatch):
+        # The applied rows are indexed once per call; the fix-id and recurrence
+        # lookups must not each rebuild every row's escape point.
+        mod = _load()
+        rows = [_applied(id_=f"{index:08d}-1111-4111-8111-111111111111",
+                         escape_point={"path": "skills/debug/SKILL.md", "section": f"## S{index}"})
+                for index in range(20)]
+        row_ep_ids = {id(row["escape_point"]) for row in rows}
+        seen = []
+        real = mod._escape_point
+
+        def counting(entry):
+            seen.append(id(entry.get("escape_point")))
+            return real(entry)
+
+        monkeypatch.setattr(mod, "_escape_point", counting)
+        got = mod.tag_attribution(BASE_LEARNING, [_change(5, [_sec(section="## Other")])], rows, NOW)
+        assert got["kind"] == "new_defect"
+        assert sum(1 for seen_id in seen if seen_id in row_ep_ids) <= len(rows)
+
+    def test_recurrence_returns_first_matching_applied_row(self):
+        first = _applied(id_="aaaaaaaa-1111-4111-8111-111111111111")
+        second = _applied(id_="bbbbbbbb-1111-4111-8111-111111111111")
+        got = tag(BASE_LEARNING, applied=[first, second])
+        assert got["ref"] == "aaaaaaaa-1111-4111-8111-111111111111"
+
+
+class TestNaming:
+    def test_no_single_letter_parameter_or_local_names(self):
+        import ast
+
+        tree = ast.parse(TAGGER.read_text(encoding="utf-8"))
+        flagged = {"a", "b", "d", "p"}
+        found = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.arg) and node.arg in flagged:
+                found.add(node.arg)
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store) and node.id in flagged:
+                found.add(node.id)
+        assert not found
 
     def test_in_window_fix_commit_routes_to_recurrence(self):
         fix = _change(5, [_sec()])
@@ -220,6 +350,7 @@ def dotfiles_repo(tmp_path):
     skill.mkdir(parents=True)
     (skill / "SKILL.md").write_text("# Debug\n\n## Instrument\n\nold text\n\n## Reproduce\n\nmore\n")
     _git(repo, "init", "-q")
+    _git(repo, "symbolic-ref", "HEAD", "refs/heads/main")
     _git(repo, "add", "-A")
     _git(repo, "commit", "-q", "-m", "init")
     base_sha = _rev(repo)
@@ -340,3 +471,15 @@ class TestSchemaAttributionTag:
         assert self._errors({"kind": "bogus", "ref": None}) != []
         assert self._errors({"kind": "new_defect", "ref": None, "x": 1}) != []
         assert self._errors({"kind": "new_defect"}) != []
+
+
+class TestNoRottingPhaseReferences:
+    def test_comments_do_not_cite_phases_or_tickets(self):
+        import re
+        for path in (TAGGER, DOTFILES / "run-all-tests.sh"):
+            text = path.read_text()
+            assert not re.search(r"\bPhase \d", text), path
+            assert not re.search(r"\bT-\d{4}\b", text), path
+
+    def test_docstring_does_not_cite_past_verification_runs(self):
+        assert "Kept after checking" not in TAGGER.read_text()

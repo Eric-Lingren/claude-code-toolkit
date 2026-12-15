@@ -183,6 +183,39 @@ else
   assert_fail "Case 6c: preview did not list .logs trace file. Output: $PREVIEW_OUT"
 fi
 
+# Case 6d: preview lists docs/tasks/.sprout handoffs; delete removes them and the empty dir
+CASE6D=$(new_case_dir 6d)
+mkdir -p "$CASE6D/docs/tasks/.sprout"
+echo '{"phase":"phase-1-tasks"}' > "$CASE6D/docs/tasks/.sprout/phase-1-tasks.json"
+echo '# findings' > "$CASE6D/docs/tasks/.sprout/phase-3-review-findings.md"
+PREVIEW_OUT=$(cd "$CASE6D" && bash "$SKILL_SCRIPT" preview 2>&1 || true)
+if echo "$PREVIEW_OUT" | grep -q "phase-1-tasks.json" && echo "$PREVIEW_OUT" | grep -q "phase-3-review-findings.md"; then
+  assert_pass "Case 6d: preview lists docs/tasks/.sprout handoff files"
+else
+  assert_fail "Case 6d: preview did not list .sprout files. Output: $PREVIEW_OUT"
+fi
+(cd "$CASE6D" && bash "$SKILL_SCRIPT" delete-files docs/tasks/.sprout/phase-1-tasks.json \
+  docs/tasks/.sprout/phase-3-review-findings.md) > "$TMP/out6d" 2>&1
+if [ ! -d "$CASE6D/docs/tasks/.sprout" ]; then
+  assert_pass "Case 6d: delete-files removes .sprout files and the empty dir"
+else
+  assert_fail "Case 6d: .sprout left behind: $(ls -A "$CASE6D/docs/tasks/.sprout")"
+fi
+
+# Case 6e: delete mode works when most docs/ dirs are missing
+CASE6E=$(new_case_dir 6e)
+mkdir -p "$CASE6E/docs/tasks/.logs"
+echo '# trace' > "$CASE6E/docs/tasks/.logs/T-0003.md"
+set +e
+(cd "$CASE6E" && bash "$SKILL_SCRIPT" delete) > "$TMP/out6e" 2>&1
+EXIT6E=$?
+set -e
+if [ "$EXIT6E" -eq 0 ] && [ ! -f "$CASE6E/docs/tasks/.logs/T-0003.md" ]; then
+  assert_pass "Case 6e: delete mode skips missing dirs and removes the rest"
+else
+  assert_fail "Case 6e: delete mode exit $EXIT6E. Output: $(cat "$TMP/out6e")"
+fi
+
 # Case 7: archive-files requires at least one file argument
 set +e
 ERR_OUT=$(bash "$SKILL_SCRIPT" archive-files 2>&1 || true)

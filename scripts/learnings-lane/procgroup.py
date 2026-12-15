@@ -21,6 +21,19 @@ def run_killpg(cmd, input=None, timeout=None, **kw):
     return subprocess.CompletedProcess(cmd, p.returncode, out, err)
 
 
+def output_tail(p, n=300):
+    """Both streams of a finished process for an error message, each cut to its last n chars.
+
+    Never stderr-or-stdout: a claude -p warning on stderr (an untrusted-workspace notice) once hid the real error,
+    which was on stdout, and the failed kick kept only the warning."""
+    parts = []
+    for name, s in (("stderr", p.stderr), ("stdout", p.stdout)):
+        s = (s or "").strip()
+        if s:
+            parts.append(f"{name}: {s[-n:]}")
+    return " | ".join(parts) or "no output"
+
+
 def _kill(p):
     try:
         os.killpg(p.pid, signal.SIGKILL)

@@ -29,6 +29,8 @@ The caller passes all context in the prompt. Expect:
 - Never cherry-pick, merge, rebase, or reset to bring other branches into your worktree. Step 0 is the only base sync.
 - If the code you need is missing after step 0, fail the task with the reason. Do not work around it.
 - Run git in your own worktree (cwd). Do not use `git -C` against the main checkout or other worktrees.
+- Commit as soon as the validation gate (step 3) passes. Do not wait for optional comparisons or extra test runs before you commit.
+- Put a time limit on every background command you start. If it runs past the limit, stop it and record that in the trace.
 - Commit messages describe the code change only. Never include the task ID (`T-xxxx`), task file name, or other pipeline identifiers. Target repos do not use them.
 
 ## Process

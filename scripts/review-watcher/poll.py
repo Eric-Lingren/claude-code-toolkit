@@ -25,6 +25,7 @@ import subprocess
 import sys
 
 import events
+from author_kit import is_bot  # noqa: E402  (watcher-core, on sys.path via config)
 
 QUERY = """
 query {
@@ -42,6 +43,7 @@ query {
         reviewRequests(first: 50) {
           nodes { requestedReviewer { __typename ... on User { login } } }
         }
+        reviews(last: 100) { nodes { author { login } submittedAt } }
         timelineItems(last: 100, itemTypes: [REVIEW_REQUESTED_EVENT, READY_FOR_REVIEW_EVENT]) {
           nodes {
             __typename
@@ -76,7 +78,14 @@ def _is_user(reviewer, login):
 def _is_bot(author):
     if not author:
         return False
-    return author.get("__typename") == "Bot" or (author.get("login") or "").endswith("[bot]")
+    return is_bot(author.get("login"), author.get("__typename"))
+
+
+def _reviewed_before(pr, login, stamp):
+    """Did `login` submit a review before `stamp`? Pending drafts have no submittedAt."""
+    return any((r.get("author") or {}).get("login") == login and r.get("submittedAt")
+               and events.parse_ts(r["submittedAt"]) < events.parse_ts(stamp)
+               for r in (pr.get("reviews") or {}).get("nodes") or [])
 
 
 def find_requests(data):
@@ -105,7 +114,8 @@ def find_requests(data):
             "request_id": req["id"], "head_sha": pr["headRefOid"], "ts": ts,
             "data": {"requested_at": req["createdAt"], "ready_at": ready_at,
                      "url": pr.get("url"), "title": pr.get("title"),
-                     "author": (pr.get("author") or {}).get("login")},
+                     "author": (pr.get("author") or {}).get("login"),
+                     "rereview": _reviewed_before(pr, login, req["createdAt"])},
         })
     return out
 

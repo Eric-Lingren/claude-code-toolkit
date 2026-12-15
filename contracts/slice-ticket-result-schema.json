@@ -1,0 +1,22 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "slice-ticket-result-schema",
+  "title": "Slice ticket result",
+  "description": "One result returned by a ticket adapter (GitHub or Linear). Version 1.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["op", "status", "ticket_id", "url", "error"],
+  "properties": {
+    "op": {"enum": ["find_by_title", "create", "stamp"]},
+    "status": {"enum": ["created", "updated", "exists", "failed"]},
+    "ticket_id": {"type": ["string", "null"]},
+    "url": {"type": ["string", "null"]},
+    "error": {"type": ["string", "null"]}
+  },
+  "examples": [
+    {"op": "create", "status": "created", "ticket_id": "ENG-1235", "url": "https://linear.app/example/issue/ENG-1235", "error": null},
+    {"op": "find_by_title", "status": "exists", "ticket_id": "42", "url": "https://github.com/o/r/issues/42", "error": null},
+    {"op": "stamp", "status": "updated", "ticket_id": "ENG-1235", "url": "https://linear.app/example/issue/ENG-1235", "error": null},
+    {"op": "create", "status": "failed", "ticket_id": null, "url": null, "error": "rate limited"}
+  ]
+}

@@ -47,7 +47,7 @@ check_before() {
 
 # Case 1: grill-me wired with resolve-ref.sh
 check_wired "Case 1 grill-me" "$SKILLS_DIR/grill-me/SKILL.md"
-check_before "Case 1 grill-me" "$SKILLS_DIR/grill-me/SKILL.md" "open_threads"
+check_before "Case 1 grill-me" "$SKILLS_DIR/grill-me/SKILL.md" 'Check for `open_threads`'
 
 # Case 2: grill-with-docs wired
 check_wired "Case 2 grill-with-docs" "$SKILLS_DIR/grill-with-docs/SKILL.md"

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests for scripts/egress/wall-check.sh. Characterizes today's wall rules
-# (export-tasks step 4 / dispatch-tasks preview) and the --mode capture variant.
+# (export-tasks step 4 / dispatch-tasks preview) and the --mode idea variant.
 # Usage: bash test-wall-check.sh   (exit 0 = all pass)
 set -uo pipefail
 
@@ -69,22 +69,22 @@ PICK_REPO=Eric-Lingren/dotfiles run - Eric-Lingren/SpawnedSapien
 check "cwd repo dotfiles (-) -> SpawnedSapien: pass" "$(rc_is 0)"
 
 echo "-- capture mode"
-run --mode capture "$CORP" personal
+run --mode idea "$CORP" personal
 check "capture: corporate -> personal: sealed-required (10)" "$(rc_is 10)"
-run --mode capture "$CORP_REPO" Eric-Lingren/SpawnedSapien
+run --mode idea "$CORP_REPO" Eric-Lingren/SpawnedSapien
 check "capture: corp repo -> SpawnedSapien: sealed-required (10)" "$(rc_is 10)"
 check "capture: sealed-required names corporate-to-anywhere" "$(err_has corporate-to-anywhere)"
-run --mode capture personal "$CORP"
+run --mode idea personal "$CORP"
 check "capture: non-corporate -> corporate still blocked (1)" "$(rc_is 1)"
-run --mode capture spawned-sapien "$CORP"
+run --mode idea spawned-sapien "$CORP"
 check "capture: project -> corporate still blocked (1)" "$(rc_is 1)"
-run --mode capture "$CORP" "$CORP"
+run --mode idea "$CORP" "$CORP"
 check "capture: corporate -> same corporate: pass" "$(rc_is 0)"
-run --mode capture personal spawned-sapien
+run --mode idea personal spawned-sapien
 check "capture: personal -> project: pass" "$(silent_pass)"
-run --mode capture spawned-sapien personal
+run --mode idea spawned-sapien personal
 check "capture: project -> personal: exit 0 + WARNING" "$(has_warning)"
-run --mode capture personal personal
+run --mode idea personal personal
 check "capture: same-domain pass" "$(silent_pass)"
 
 echo "-- two corporate domains never cross (fixture policy)"
@@ -97,7 +97,7 @@ JSON
 export WALL_POLICY="$TMP/policy.json" WALL_ROUTING="$TMP/routing.json"
 run o/acme o/globex
 check "acme -> globex: blocked (1)" "$(rc_is 1)"
-run --mode capture o/acme o/globex
+run --mode idea o/acme o/globex
 check "capture: acme -> globex: sealed-required (10)" "$(rc_is 10)"
 run o/globex o/acme
 check "globex -> acme: blocked (1)" "$(rc_is 1)"

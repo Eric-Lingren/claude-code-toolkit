@@ -1,4 +1,4 @@
-"""Guard: seed-bank/ and attribution/ must never be selected by the real publish allowlist."""
+"""Guard: seed-bank/, attribution/ and learnings/ must never be selected by the real publish allowlist."""
 import copy
 import importlib.util
 import sys
@@ -29,7 +29,16 @@ ATTRIBUTION_PATHS = [
     "attribution/change-records/",
     ATTRIBUTION_RECORD,
 ]
-PRIVATE_PATHS = SEED_BANK_PATHS + ATTRIBUTION_PATHS
+LEARNINGS_PATHS = [
+    "learnings/",
+    "learnings",
+    "learnings/unified-learnings.jsonl",
+    "learnings/lane-events.jsonl",
+    "learnings/lane-target-attempts.json",
+    "learnings/lesson-groups-filed.json",
+]
+PRIVATE_PATHS = SEED_BANK_PATHS + ATTRIBUTION_PATHS + LEARNINGS_PATHS
+WORKFLOW = SHARED.parent / ".github" / "workflows" / "publish-toolkit.yml"
 
 
 def selected(path, manifest):
@@ -93,3 +102,55 @@ def test_guard_fails_on_scratch_manifest_with_private_dir_include():
     # the real manifest is untouched
     assert not selected("seed-bank/example.json", MANIFEST)
     assert not selected(ATTRIBUTION_RECORD, MANIFEST)
+
+
+def test_learnings_not_selected_by_real_manifest():
+    for path in LEARNINGS_PATHS:
+        assert not selected(path, MANIFEST), f"{path} would be published"
+
+
+def test_guard_fails_on_scratch_manifest_with_learnings_include():
+    for extra in ("learnings/", "learnings/*", "*.json"):
+        scratch = copy.deepcopy(MANIFEST)
+        scratch["include"].append(extra)
+        assert selected("learnings/lane-target-attempts.json", scratch), extra
+        assert selected("learnings/lesson-groups-filed.json", scratch), extra
+        assert any(
+            pt.matches(p, pat)
+            for pat in scratch["include"]
+            for p in LEARNINGS_PATHS
+        ), extra
+    for extra in ("learnings/", "learnings/*"):
+        scratch = copy.deepcopy(MANIFEST)
+        scratch["include"].append(extra)
+        assert selected("learnings/unified-learnings.jsonl", scratch), extra
+        assert selected("learnings/lane-events.jsonl", scratch), extra
+    for path in LEARNINGS_PATHS:
+        assert not selected(path, MANIFEST)
+
+
+def _trigger_paths():
+    """Entries of the push trigger `paths:` list in publish-toolkit.yml."""
+    lines = WORKFLOW.read_text().splitlines()
+    out, in_paths = [], False
+    for line in lines:
+        stripped = line.strip()
+        if stripped == "paths:":
+            in_paths = True
+            continue
+        if in_paths:
+            if stripped.startswith("- "):
+                out.append(stripped[2:].strip().strip("\"'"))
+            elif stripped and not stripped.startswith("#"):
+                break
+    return out
+
+
+def test_workflow_trigger_excludes_learnings():
+    paths = _trigger_paths()
+    assert "claude-code-shared/**" in paths
+    assert "!claude-code-shared/learnings/**" in paths
+    # negation must come after the broad include to take effect
+    assert paths.index("!claude-code-shared/learnings/**") > paths.index(
+        "claude-code-shared/**"
+    )

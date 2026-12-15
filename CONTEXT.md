@@ -59,6 +59,129 @@ enforce or automate them.
 - **Lane**: the route a change took into main: `manual`, `seed` or `learnings`. Every
   **Change record** names one.
   _Avoid_: lane for agent folders. Those are groups.
+- **Write-back**: the post-merge step that copies merged-PR outcomes onto learnings
+  (`lane_writeback.py`), then appends the metrics line and pushes the learnings files. It
+  runs from the `post-merge` git hook on main, once per pull, and starts no model.
+  Learnings are applied by hand with `/improve-skill-learnings`; no scheduled job does it.
+  _Avoid_: kick or tick for it. Those named the removed background pass.
+- **Benchmark reminder**: the post-merge digest line and the session-start line that name
+  merged learning PRs into a skill that has no benchmark score yet. It reminds; it never
+  scores by itself.
+- **Blocked**: a legacy label on old lane PRs that failed the removed gate. No code opens or
+  reads such PRs now.
+  _Avoid_: blocked for `needs-human-review`, which means the change needs the user's judgment.
+
+## Skill benchmark glossary
+
+- **Benchmark score**: an estimate of how often a skill returns output the user accepts
+  with no corrections, across the test cases in its eval. Each **Correction kind** that
+  applies to the skill carries equal weight. Kinds that cannot fail for that skill drop out.
+  It is an absolute score. Two runs are compared on the test cases they share, so a growing
+  eval never breaks the trend. It scores the skill as written: the simulator sees only
+  SKILL.md, never the benchmark's own fix notes.
+  _Avoid_: quality score, rule score. The score no longer means "follows its own SKILL.md".
+- **Accepted output**: output the user would take as is, with zero corrections. Every
+  assertion exists to predict this. An assertion whose failure would not draw a correction
+  does not belong in the eval. Each assertion is pass/fail: would this draw a correction,
+  yes or no. Precision comes from many assertions across many test cases, not from graded
+  anchors.
+- **Correction**: one time the user pushed back on a skill's output. Each one is captured
+  as a learning, so the learnings file is the record of real corrections.
+- **Correction kind**: what was wrong with an output the user corrected, such as fabricated
+  rationale or a dropped decision. Kinds are derived from real corrections, seeded from the
+  to-seed persona hunt lists. Draft set: grounding, accuracy, completeness, coherence,
+  scope, clarity, validity. A kind applies to a skill once that skill has at least 3 real
+  corrections of that kind. Validity applies whenever the skill produces a contract format.
+  _Avoid_: cause. A learning's `cause` field says where in the pipeline a mistake started,
+  not what was wrong with the output.
+- **Eval-eligible skill**: a skill with 10 or more usable **Corrections** (not `invalid`).
+  Only these get an eval. Tool-heavy skills are covered through **Next-turn test cases** at
+  decision points. Execution failures, such as a script crashing, are out of scope. Agents
+  are out of scope; `/improve-agent-benchmarks` has its own bench. Eligibility is one-way:
+  a skill that reached 10 stays eligible. An eval for a skill that never reached 10 is
+  retired, and the skill gets a fresh eval when it crosses the line.
+- **Test case**: one **Test case input** plus its **Test case assertions**. It is the unit
+  that is added, held out or retired. It records the id of the learning it came from.
+  _Avoid_: scenario, the old name (still the `scenarios` key in eval.json). In tdd's
+  benchmark, say "benchmark test case" when tdd's own unit tests are also in play.
+- **Test case input**: what the skill is run on for one **Test case**. Built from a real
+  **Correction**: a trimmed real excerpt only when the source session was about dotfiles
+  itself, otherwise a generic rewrite with no client names, paths, code or ticket ids.
+  Everything a benchmark needs is safe to commit, so any machine can run it.
+- **Next-turn test case**: a **Test case** for a conversational skill. Its input is the
+  conversation up to just before a real mistake. The skill produces only its next message.
+- **Test case output**: what the skill produced for one **Test case input** in one run.
+  Judges and scripted checks rule on it.
+- **Test case assertion**: a pass/fail check that runs only on its own **Test case**,
+  because it checks something only that input contains.
+- **General assertion**: a pass/fail check that runs on every **Test case** in its eval.
+  The user reviews each one when an eval is rebuilt: wording, **Correction kind**, and the
+  real corrections behind it. Every assertion, of either scope, names its kind and at least
+  one real correction, or it is cut.
+- **Consistency template**: one of the three starting drafts for a **General assertion**
+  under the coherence **Correction kind**: number_consistency, no_contradictions and
+  plan_cohesion. Each is pass/fail. At each rebuild one is kept only when real corrections
+  of that skill back it, and it goes through the same review as any other general
+  assertion. Nothing adds them to every eval, and a scripted check may replace the judge.
+  _Avoid_: built-in assertion, the old name for the always-included, 5-anchor version.
+- **Regression case**: a **Test case** built from one real **Correction**, so the same
+  mistake fails the benchmark if it comes back. It is admitted only after it fails on the
+  skill before the fix and passes after. One that passes both times guards nothing and is
+  redrafted. A group is verifiable through any member (a fix commit, or a recorded
+  `dotfiles_sha` or `dotfiles_base_sha` commit still in the repo); the case is built from
+  the newest such member.
+- **Open case**: a **Test case** for a **Correction** with no fix yet (status captured or
+  stale) and a recorded state: `dotfiles_sha`, or `dotfiles_base_sha` (the commit shared
+  with main) when the `dotfiles_sha` commit is gone after a rebase merge and cleanup. The
+  case fails at that recorded state and still fails at HEAD. Gate verdict `open`: a known failure the skill has not fixed. It differs
+  from a **Regression case**, which must fail before a fix and pass after. An open case is
+  kept out of the regression count and becomes a **Regression case** once a fix lands and
+  it passes after.
+- **Retired test case**: a **Test case** or **General assertion** left out of later scores
+  but kept with its history. Test cases are only added or retired, never edited. A fixed
+  test case is a new test case.
+- **Score set**: the small, capped part of an eval used for the trend: up to 5 test cases
+  per applicable **Correction kind**, confirmed learnings first, newest first. Runs on every
+  learning apply.
+- **Mistake group**: learnings that record the same mistake with the same trigger, grouped
+  by a model and checked by a separate checker. It lists every member id. A new capture
+  that matches a group joins it instead of adding a **Test case**.
+- **Regression suite**: one **Test case** per **Mistake group**, run in the background
+  to catch a known mistake coming back. A skill is queued when its files or its models
+  change. It runs after 24 hours without changes, or after 3 days queued, at most once a
+  day. A failure is traced to the commit that caused it by re-running only the failing
+  test cases.
+- **Skill regression watcher** (`skill-regression-watcher`): the launchd job that runs
+  queued **Regression suites** on any of the user's machines. It checks every 30 minutes.
+  When a suite is due, the 5-minute load average is under half the CPU cores, and the
+  battery is at 30% or more or charging, it asks the user before running. The prompt shows
+  the measured token cost estimate. The user can run now, skip this time, or deny for the
+  rest of the day. It runs on the user's subscription. It keeps the machine awake while a
+  run is going. It follows the review-watcher pattern: a banner with buttons only, a cmux
+  status pill, and a "Regression Queue" pane where numbered picks choose single skills.
+  _Avoid_: background runner. Several launchd watchers exist, such as `pr-revise-watcher`.
+- **Compaction**: merging redundant test cases in a **Regression suite**. It is proposed
+  automatically when a suite's median run time over its last 3 runs passes 30 minutes, or
+  it holds more than 100 test cases. A merged test case must fail wherever each original
+  failed. Originals are retired, never deleted. Test cases that never fail are kept: that
+  is the guard working.
+  _Avoid_: pruning, which implies dropping passing test cases.
+- **Held-out set**: about 40% of an eval's test cases, picked at random within each
+  **Correction kind**, used only for scoring. The model that rewrites a skill, and the
+  simulator, never see these test cases or their results. A test case's side is fixed when
+  it is added. The rest is the **Tuning set**.
+- **Judge**: a model that rules pass/fail on one assertion. It sees the **Test case input**
+  and **Test case output**, never the SKILL.md. Three judges vote per assertion; 2 of 3
+  decides.
+- **Calibration set**: real outputs with a known verdict, used to test the judges. Known-bad
+  outputs come from real **Corrections**, and known-good outputs from runs the user accepted.
+  A judge setup that passes a known-bad or fails a known-good is not trusted until fixed.
+  The user also spot-checks a sample of judge verdicts each time an eval is rebuilt.
+  Outputs follow the same commit-safe rule as **Test case input**.
+  _Avoid_: gold set, which suggests hand-written ideal answers.
+- **Validity check**: a scripted `check` assertion that proves the next step can use the
+  output, such as a seed matching `contracts/seed-schema.json`. Scored by code, never by a
+  judge.
 
 ## Browser verification glossary
 

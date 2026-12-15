@@ -2,12 +2,19 @@
 """One tick of the PR review watcher (launchd runs it every CHECK_INTERVAL_MINUTES).
 
 A tick, in order:
-  1. Office-hours gate: outside ACTIVE_WINDOW on WEEKDAYS (TIMEZONE) exit silently,
-     unless a manual command opened an after-hours window (manual_window.py).
+  0. Supervise runs (step 4 below) on EVERY tick, all day, in or out of hours.
+  1. Office-hours gate: outside ACTIVE_WINDOW on WEEKDAYS (TIMEZONE) stop after step 0
+     (no polling, no new work, no alerts), unless a manual command opened an
+     after-hours window (manual_window.py).
+  1a. Mute gate: no queue view process alive (view_restart.view_open) also stops
+     after step 0. Closing the Review Queue pane mutes this machine until a view
+     starts again (next cmux launch, or the review-queue alias).
   2. Poll GitHub (poll.py) so new review requests become request_seen events.
-  3. Reconcile: a request in ready/reminded/approved state whose PR now carries a
-     review by the viewer submitted after the request gets a `posted` event, so the
-     queue clears even when Eric posts outside the watcher.
+  3. Reconcile: a request in queued/ready/reminded/approved state whose PR was
+     merged or closed gets a `dismissed` event (reason merged/closed), so a PR
+     someone else approved leaves the queue. One in ready/reminded/approved whose
+     PR carries a review by the viewer submitted after the request gets `posted`,
+     so the queue clears even when Eric posts outside the watcher.
   4. Supervise runs: a run past the timeout is killed (process group) and gets a
      `failed` event (reason "timeout"); a run whose process died without a terminal
      event gets `failed` too.
@@ -40,20 +47,22 @@ REVIEW_WATCHER_WORKTREE_ENGINE swaps the `wt` engine (WORKTREE_BASE moves its ou
 import argparse
 import json
 import os
-import re
 import shutil
-import signal
 import subprocess
 import sys
-import time
 from datetime import datetime, timezone
 
-import alerts
-import workspace
-import config
-import events
-import manual_window
-from office_minutes import in_active_window
+import config  # first: puts the shared core on sys.path
+import alerts  # noqa: E402
+import event_log  # noqa: E402
+import events  # noqa: E402
+import manual_window  # noqa: E402
+import run_supervision  # noqa: E402
+import view_restart  # noqa: E402
+import worker_launch  # noqa: E402
+import workspace  # noqa: E402
+from office_minutes import in_active_window  # noqa: E402
+from run_supervision import kill_group, pid_alive, safe_id  # noqa: E402,F401
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RUN_REVIEW = os.path.join(HERE, "run-review.sh")
@@ -75,60 +84,21 @@ def after_state_change(changes):
 # --- paths and process bookkeeping -------------------------------------------
 
 
-def safe_id(request_id):
-    cleaned = re.sub(r"[^A-Za-z0-9._-]", "_", request_id).lstrip(".")
-    return cleaned or "_"
-
-
 def run_dir(request_id):
-    return os.path.join(config.RUNS_DIR, safe_id(request_id))
+    return run_supervision.run_dir(config.RUNS_DIR, request_id)
 
 
 def worktree_dir(request_id):
-    return os.path.join(run_dir(request_id), "wt")
+    return run_supervision.worktree_dir(config.RUNS_DIR, request_id)
 
 
 def read_run(request_id):
-    try:
-        with open(os.path.join(run_dir(request_id), "run.json"), encoding="utf-8") as fh:
-            return json.load(fh)
-    except (OSError, ValueError):
-        return None
-
-
-def pid_alive(pid):
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    # A zombie child of this process still answers signal 0; reap it if ours.
-    try:
-        done, _ = os.waitpid(pid, os.WNOHANG)
-        if done == pid:
-            return False
-    except ChildProcessError:
-        pass
-    return True
-
-
-def kill_group(pid):
-    for sig, wait in ((signal.SIGTERM, 3.0), (signal.SIGKILL, 3.0)):
-        try:
-            os.killpg(pid, sig)
-        except (ProcessLookupError, PermissionError):
-            return
-        deadline = time.time() + wait
-        while time.time() < deadline:
-            if not pid_alive(pid):
-                return
-            time.sleep(0.1)
+    return run_supervision.read_run(config.RUNS_DIR, request_id)
 
 
 def timeout_seconds():
-    override = os.environ.get("REVIEW_WATCHER_TIMEOUT_SECONDS")
-    return float(override) if override else config.REVIEW_TIMEOUT_MINUTES * 60
+    return run_supervision.timeout_seconds(
+        config.IDENTITY.env("TIMEOUT_SECONDS"), config.REVIEW_TIMEOUT_MINUTES)
 
 
 def now():
@@ -253,15 +223,22 @@ def gh_json(*args):
     return proc.stdout
 
 
-def viewer_review_after(entry, login):
-    out = gh_json("pr", "view", str(entry["pr"]), "--repo", entry["repo"], "--json", "reviews")
+def pr_outcome(entry, login):
+    """"merged"/"closed" when the PR is no longer open, "posted" when the viewer reviewed it
+    after the request, else None."""
+    out = gh_json("pr", "view", str(entry["pr"]), "--repo", entry["repo"], "--json",
+                  "reviews,state")
+    pr = json.loads(out)
+    state = (pr.get("state") or "").upper()
+    if state in ("MERGED", "CLOSED"):
+        return state.lower()
     since = events.parse_ts(entry["requested_at"])
-    for rev in json.loads(out).get("reviews") or []:
+    for rev in pr.get("reviews") or []:
         if (rev.get("author") or {}).get("login") != login or not rev.get("submittedAt"):
             continue
         if events.parse_ts(rev["submittedAt"]) > since:
-            return True
-    return False
+            return "posted"
+    return None
 
 
 # --- tick steps --------------------------------------------------------------
@@ -288,7 +265,7 @@ def append(etype, entry, **kw):
 
 
 def reconcile(entries, dry_run, changes):
-    pending = [e for e in entries if e["state"] in ("ready", "reminded", "approved")]
+    pending = [e for e in entries if e["state"] in ("queued", "ready", "reminded", "approved")]
     if not pending:
         return
     try:
@@ -298,49 +275,54 @@ def reconcile(entries, dry_run, changes):
         return
     for e in pending:
         try:
-            posted = viewer_review_after(e, login)
+            outcome = pr_outcome(e, login)
         except (RuntimeError, ValueError) as exc:
             log(f"watcher: review lookup failed for {e['repo']}#{e['pr']}: {exc}")
             continue
-        if not posted:
+        if outcome is None or (outcome == "posted" and e["state"] == "queued"):
             continue
+        kind = "posted" if outcome == "posted" else "dismissed"
         if dry_run:
-            log(f"would mark posted {e['repo']}#{e['pr']} {e['request_id']}")
+            log(f"would mark {kind} ({outcome}) {e['repo']}#{e['pr']} {e['request_id']}")
             continue
-        append("posted", e, data={"reconciled": True})
-        log(f"posted (reconciled) {e['repo']}#{e['pr']} {e['request_id']}")
-        changes.append({"kind": "posted", "repo": e["repo"], "pr": e["pr"],
+        data = {"reconciled": True} if kind == "posted" else {"reason": outcome}
+        append(kind, e, data=data)
+        log(f"{kind} ({'reconciled' if kind == 'posted' else outcome}) "
+            f"{e['repo']}#{e['pr']} {e['request_id']}")
+        changes.append({"kind": kind, "repo": e["repo"], "pr": e["pr"],
                         "request_id": e["request_id"]})
+
+
+def record_timeout(entry, info):
+    """A run killed at its limit: a failed event marked as a timeout (limit, and step and
+    finished when the worker reported them), then the one retry as a fresh request."""
+    append("failed", entry, data=event_log.timeout_data(info))
+    retry = run_supervision.retry_request_id(entry["request_id"])
+    if retry:
+        seen = {}
+        for ev in events.read():
+            if ev["type"] == "request_seen" and ev["request_id"] == entry["request_id"]:
+                seen = ev
+        events.append("request_seen", entry["repo"], entry["pr"], retry,
+                      head_sha=seen.get("head_sha") or entry.get("head_sha"),
+                      data=seen.get("data") or {})
 
 
 def supervise(alive_before, dry_run, changes):
     """Kill timed-out runs; fail runs that died silently. Returns request ids freed."""
-    freed = set()
-    limit = timeout_seconds()
-    for e in entries_now():
-        rid = e["request_id"]
-        run = read_run(rid)
-        if e["state"] != "running" or not run:
-            continue
-        if alive_before.get(rid):
-            if time.time() - run["started_epoch"] <= limit:
-                continue
-            if dry_run:
-                log(f"would time out {e['repo']}#{e['pr']} {rid}")
-                continue
-            kill_group(run["pid"])
-            reason = "timeout"
-        else:
-            if dry_run:
-                log(f"would fail dead run {e['repo']}#{e['pr']} {rid}")
-                continue
-            reason = "worker exited without a result"
-        append("failed", e, data={"reason": reason})
-        log(f"failed ({reason}) {e['repo']}#{e['pr']} {rid}")
-        changes.append({"kind": "failed", "repo": e["repo"], "pr": e["pr"],
-                        "request_id": rid, "reason": reason})
-        freed.add(rid)
-    return freed
+    return run_supervision.supervise(
+        entries_now(), alive_before, dry_run, changes, config.RUNS_DIR, timeout_seconds(),
+        lambda e, reason: append("failed", e, data={"reason": reason}), log,
+        on_timeout=record_timeout)
+
+
+def supervise_all_day(dry_run, changes):
+    """Liveness snapshot plus supervise, on every tick in or out of active hours (shared
+    core). Returns (alive_before, request ids freed)."""
+    return run_supervision.supervise_tick(
+        entries_now, dry_run, changes, config.RUNS_DIR, timeout_seconds(),
+        lambda e, reason: append("failed", e, data={"reason": reason}), log,
+        on_timeout=record_timeout)
 
 
 def launch(entry, changes):
@@ -353,37 +335,49 @@ def launch(entry, changes):
                         "request_id": rid, "reason": err})
         return False
     rdir = run_dir(rid)
-    with open(os.path.join(rdir, "runner.log"), "ab") as out:
-        proc = subprocess.Popen(
-            ["bash", RUN_REVIEW, "--repo", entry["repo"], "--pr", str(entry["pr"]),
-             "--run-dir", rdir, "--request-id", rid],
-            cwd=wt, stdin=subprocess.DEVNULL, stdout=out, stderr=out,
-            start_new_session=True,
-        )
-    with open(os.path.join(rdir, "run.json"), "w", encoding="utf-8") as fh:
-        json.dump({"pid": proc.pid, "started_epoch": time.time()}, fh)
+    proc = worker_launch.start_worker(
+        ["bash", RUN_REVIEW, "--repo", entry["repo"], "--pr", str(entry["pr"]),
+         "--run-dir", rdir, "--request-id", rid], wt, rdir)
     log(f"started {entry['repo']}#{entry['pr']} {rid} pid {proc.pid}")
     changes.append({"kind": "started", "repo": entry["repo"], "pr": entry["pr"],
                     "request_id": rid})
     return True
 
 
+def cleanup_and_save(changes):
+    """Remove finished runs' detached worktrees, write the state file, fire the hook."""
+    for e in entries_now():
+        if e["state"] in events.TERMINAL and remove_worktree(e):
+            log(f"removed worktree {e['request_id']}")
+
+    os.makedirs(os.path.dirname(config.STATE_PATH), exist_ok=True)
+    tmp = config.STATE_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(entries_now(), fh, indent=2)
+    os.replace(tmp, config.STATE_PATH)
+    if changes:
+        after_state_change(changes)
+
+
+def view_open():
+    return view_restart.view_open(config.VIEW_PID_FILE)
+
+
 def tick(dry_run):
     at = now()
-    if not (in_active_window(at) or manual_window.is_open(at)):
+    changes = []
+    # Supervision runs on every tick, all day. Liveness is read first: a run seen dead
+    # here has already written its own events.
+    alive, freed = supervise_all_day(dry_run, changes)
+    if not (in_active_window(at) or manual_window.is_open(at)) \
+            or not view_open():
+        # Out of hours, or muted (queue pane closed): supervision only. No polling,
+        # no new work, no alerts.
+        if not dry_run:
+            cleanup_and_save(changes)
         return 0
     new_requests = poll(dry_run)
-
-    # Liveness first: a run seen dead here has already written its own events.
-    alive = {}
-    for e in entries_now():
-        run = read_run(e["request_id"])
-        alive[e["request_id"]] = bool(run) and pid_alive(run["pid"])
-
-    changes = []
-    entries = entries_now()
-    reconcile(entries, dry_run, changes)
-    freed = supervise(alive, dry_run, changes)
+    reconcile(entries_now(), dry_run, changes)
 
     entries = entries_now()
     active = sum(1 for e in entries
@@ -406,19 +400,9 @@ def tick(dry_run):
     for e in queued[:slots]:
         launch(e, changes)
 
-    for e in entries_now():
-        if e["state"] in events.TERMINAL and remove_worktree(e):
-            log(f"removed worktree {e['request_id']}")
-
-    os.makedirs(os.path.dirname(config.STATE_PATH), exist_ok=True)
-    tmp = config.STATE_PATH + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(entries_now(), fh, indent=2)
-    os.replace(tmp, config.STATE_PATH)
-    if changes:
-        after_state_change(changes)
+    cleanup_and_save(changes)
     try:
-        workspace.ensure()
+        workspace.ensure(restart=False)  # a tick never types into a pane
     except Exception as exc:  # the workspace must never fail the tick
         log(f"watcher: ensure workspace failed: {exc}")
     try:

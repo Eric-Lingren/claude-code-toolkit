@@ -46,7 +46,7 @@ def test_record_matches_schema(path, record):
 
 
 def test_change_ids_unique_and_match_file_names():
-    ids = [r["change_id"] for _, r in RECORDS]
+    ids = [record["change_id"] for _, record in RECORDS]
     assert len(ids) == len(set(ids)), "duplicate change_id"
     for path, record in RECORDS:
         assert path.stem == record["change_id"]
@@ -54,26 +54,26 @@ def test_change_ids_unique_and_match_file_names():
 
 
 def test_merged_shas_unique():
-    shas = [r["merged_sha"] for _, r in RECORDS]
+    shas = [record["merged_sha"] for _, record in RECORDS]
     assert len(shas) == len(set(shas)), "two records for one merge"
 
 
 def test_merged_sha_exists_in_git():
     if git_ok("rev-parse", "--is-shallow-repository").stdout.strip() == "true":
         pytest.skip("shallow clone: older merge commits are not available")
-    missing = [r["merged_sha"] for _, r in RECORDS
-               if git_ok("cat-file", "-e", f"{r['merged_sha']}^{{commit}}").returncode != 0]
+    missing = [record["merged_sha"] for _, record in RECORDS
+               if git_ok("cat-file", "-e", f"{record['merged_sha']}^{{commit}}").returncode != 0]
     assert not missing, f"merged_sha not in git: {missing}"
 
 
 def test_merged_at_within_backfill_window_or_later():
-    too_old = [r["change_id"] for _, r in RECORDS
-               if datetime.fromisoformat(r["merged_at"]) < WINDOW_START]
+    too_old = [record["change_id"] for _, record in RECORDS
+               if datetime.fromisoformat(record["merged_at"]) < WINDOW_START]
     assert not too_old, f"merged before {WINDOW_START.date()}: {too_old}"
 
 
 def test_only_skill_agent_script_hook_contract_changes_have_records():
-    for _, r in RECORDS:
-        assert r["kind"] in RECORD_KINDS, r["change_id"]
-        assert r["touched_units"], f"{r['change_id']} has no touched_units"
-        assert all(u.startswith(UNIT_PREFIXES) for u in r["touched_units"]), r["change_id"]
+    for _, record in RECORDS:
+        assert record["kind"] in RECORD_KINDS, record["change_id"]
+        assert record["touched_units"], f"{record['change_id']} has no touched_units"
+        assert all(unit.startswith(UNIT_PREFIXES) for unit in record["touched_units"]), record["change_id"]

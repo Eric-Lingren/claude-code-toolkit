@@ -4,7 +4,7 @@
 # violation) and skills/dispatch-tasks/SKILL.md (preview WARNING lines only).
 #
 # Usage:
-#   wall-check.sh [--mode default|capture] <source> <dest>
+#   wall-check.sh [--mode default|idea] <source> <dest>
 #
 #   <source>, <dest>  A repo ("Org/Repo", a key in repo-policy.json) or a domain
 #                     name (a "domain" value in repo-policy.json / a key in
@@ -26,17 +26,17 @@
 #
 # Exit codes (the contract):
 #   0   pass. A soft violation still exits 0 and prints "WARNING: ..." on stdout.
-#   1   blocked. Hard violation; reason on stderr. In --mode capture this is
-#       used only for cases capture cannot survive (anywhere-to-corporate).
+#   1   blocked. Hard violation; reason on stderr. In --mode idea this is
+#       used only for cases an idea cannot survive (anywhere-to-corporate).
 #   2   usage or config error (bad args, unknown repo/domain, missing file).
 #       Fails closed: callers treat any non-zero as "do not write".
-#   10  sealed-required. Only with --mode capture: a corporate source routed
+#   10  sealed-required. Only with --mode idea: a corporate source routed
 #       outside its own domain. Capture may continue only if the record is
 #       sealed (kept inside the corporate domain). Reason on stderr.
 #
 # Modes:
 #   default   hard violations exit 1 (export-tasks behavior).
-#   capture   corporate-to-anywhere exits 10 instead of 1; all else as default.
+#   idea      corporate-to-anywhere exits 10 instead of 1; all else as default.
 #
 # Test hooks: WALL_POLICY overrides repo-policy.json, WALL_ROUTING overrides
 # task-routing.json, PICK_REPO / PICK_POLICY pass through to resolve-repo.sh.
@@ -54,14 +54,14 @@ args=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --mode)
-      [ $# -ge 2 ] || die "--mode needs a value (default|capture)"
+      [ $# -ge 2 ] || die "--mode needs a value (default|idea)"
       mode="$2"; shift 2 ;;
     --mode=*) mode="${1#--mode=}"; shift ;;
     *) args+=("$1"); shift ;;
   esac
 done
-case "$mode" in default|capture) ;; *) die "unknown mode '$mode' (expected default|capture)" ;; esac
-[ "${#args[@]}" -eq 2 ] || die "usage: wall-check.sh [--mode default|capture] <source> <dest>"
+case "$mode" in default|idea) ;; *) die "unknown mode '$mode' (expected default|idea)" ;; esac
+[ "${#args[@]}" -eq 2 ] || die "usage: wall-check.sh [--mode default|idea] <source> <dest>"
 src="${args[0]}"; dst="${args[1]}"
 
 if [ "$src" = "-" ]; then
@@ -111,7 +111,7 @@ if src_d == dst_d:
 if src_w == "corporate":
     msg = (f"HARD WALL VIOLATION (corporate-to-anywhere): domain '{src_d}' "
            f"(wall=corporate) routed outside its own entry to '{dst_d}' (wall={dst_w}).")
-    if mode == "capture":
+    if mode == "idea":
         err(msg + " Sealed required.", 10)
     err(msg, 1)
 

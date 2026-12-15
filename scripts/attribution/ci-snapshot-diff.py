@@ -8,8 +8,9 @@ What: reads two run-all-tests.sh JSON results (see the header of run-all-tests.s
   passing sets differ. Prints the comparison as JSON on stdout. With --comment-out it also
   writes a Markdown PR comment to that path, but only when the passing set changed; identical
   results write no file, so there is no comment text.
-When: from the informational Test snapshot workflow (.github/workflows/test-snapshot.yml)
-  after running the suite on the PR base and head. Passive: reads two files, writes at most
+When: from the informational compare job in .github/workflows/test.yml, on the stored results
+  for the PR base (test-baseline.yml) and the Test run's head results. Passive: reads two
+  files, writes at most
   the comment file. Always exits 0 on a completed comparison (a changed set is not an error);
   exits 2 on bad arguments or an unreadable/malformed input file.
 
@@ -20,6 +21,7 @@ Importable: load_results, compare, build_comment, COMMENT_MARKER.
 """
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -49,10 +51,10 @@ def compare(base, head):
             newly_failing.append(name)
         else:
             newly_passing.append(name)
-    added = [{"file": n, "status": head[n]} for n in sorted(head.keys() - base.keys())]
-    removed = [{"file": n, "status": base[n]} for n in sorted(base.keys() - head.keys())]
-    base_pass = {n for n, s in base.items() if s == "pass"}
-    head_pass = {n for n, s in head.items() if s == "pass"}
+    added = [{"file": file_name, "status": head[file_name]} for file_name in sorted(head.keys() - base.keys())]
+    removed = [{"file": file_name, "status": base[file_name]} for file_name in sorted(base.keys() - head.keys())]
+    base_pass = {file_name for file_name, status in base.items() if status == "pass"}
+    head_pass = {file_name for file_name, status in head.items() if status == "pass"}
     return {
         "newly_failing": newly_failing,
         "newly_passing": newly_passing,
@@ -69,34 +71,47 @@ def compare(base, head):
     }
 
 
-def _bullets(items):
-    return [f"- `{i}`" for i in items]
+def _code_span(text):
+    """Wrap text in a Markdown code span it cannot break out of.
+
+    Test names come from the PR-controlled head results, so collapse whitespace (a newline would end
+    the bullet) and fence with more backticks than the longest run inside the name.
+    """
+    text = " ".join(text.split())
+    longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
+    fence = "`" * (longest + 1)
+    pad = " " if text.startswith("`") or text.endswith("`") else ""
+    return f"{fence}{pad}{text}{pad}{fence}"
+
+
+def _bullets(file_names):
+    return [f"- {_code_span(file_name)}" for file_name in file_names]
 
 
 def build_comment(diff):
     """Markdown PR comment text, or "" when the set of passing files did not change."""
     if not diff["passing_set_changed"]:
         return ""
-    t = diff["totals"]
+    totals = diff["totals"]
     lines = [
         COMMENT_MARKER,
         "### Test snapshot: passing files changed",
         "",
-        f"Passing test files: {t['base_passing']}/{t['base_total']} on base, "
-        f"{t['head_passing']}/{t['head_total']} on this PR.",
+        f"Passing test files: {totals['base_passing']}/{totals['base_total']} on base, "
+        f"{totals['head_passing']}/{totals['head_total']} on this PR.",
         "",
     ]
     if diff["newly_failing"]:
         lines += [f"**Newly failing ({len(diff['newly_failing'])})**", *_bullets(diff["newly_failing"]), ""]
     if diff["newly_passing"]:
         lines += [f"**Newly passing ({len(diff['newly_passing'])})**", *_bullets(diff["newly_passing"]), ""]
-    added = [a for a in diff["added"] if a["status"] == "pass"]
+    added = [entry for entry in diff["added"] if entry["status"] == "pass"]
     if added:
-        lines += [f"**New passing files ({len(added)})**", *_bullets(a["file"] for a in added), ""]
-    removed = [r for r in diff["removed"] if r["status"] == "pass"]
+        lines += [f"**New passing files ({len(added)})**", *_bullets(entry["file"] for entry in added), ""]
+    removed = [entry for entry in diff["removed"] if entry["status"] == "pass"]
     if removed:
         lines += [f"**Previously passing files no longer run ({len(removed)})**",
-                  *_bullets(r["file"] for r in removed), ""]
+                  *_bullets(entry["file"] for entry in removed), ""]
     lines.append(f"{len(diff['unchanged'])} files unchanged. Informational only: this does not block the PR.")
     return "\n".join(lines) + "\n"
 
@@ -108,12 +123,12 @@ def main(argv=None):
     ap.add_argument("--comment-out", help="write the PR comment here, only when the passing set changed")
     try:
         args = ap.parse_args(argv)
-    except SystemExit as e:
-        return 2 if e.code else 0
+    except SystemExit as exit_error:
+        return 2 if exit_error.code else 0
     try:
         diff = compare(load_results(args.base), load_results(args.head))
-    except (OSError, ValueError) as e:
-        print(f"ci-snapshot-diff: {e}", file=sys.stderr)
+    except (OSError, ValueError) as load_error:
+        print(f"ci-snapshot-diff: {load_error}", file=sys.stderr)
         return 2
     comment = build_comment(diff)
     if args.comment_out and comment:

@@ -7,6 +7,7 @@
 #   reviews.sh help       what each queue state means, what to do next (alias: review-help)
 #   reviews.sh restore <PR>  put an opened review back in the ready list (alias: review-restore)
 #   reviews.sh rerun <PR>    review the PR again from scratch (alias: review-rerun)
+#   reviews.sh dismiss <PR>  take the PR out of the queue (alias: review-dismiss)
 #   reviews.sh <n|PR>     legacy: list index (1 = oldest) or PR number
 #
 # "Open" means the review's Claude session in the terminal, not GitHub. You read
@@ -22,13 +23,18 @@
 # Watcher pane. When the review ran in a `wt` worktree (cwd on a branch, not
 # detached), the workspace first runs `wt <branch> --no-sync`, which installs deps
 # and makes the usual split panes, then resumes Claude in the main pane. A detached
-# run worktree just resumes, in a workspace named "Review <repo>#<PR>". Outside cmux, or if that fails, it
+# run worktree resumes in a workspace named "Review <repo>#<PR>", and this script
+# builds the same layout itself with cmux new-split (client pane top-right, shell
+# bottom-right, both cd'd to the run worktree; failed splits never block the
+# review). Either way the Claude pane first runs report-pr.py, so the sidebar
+# always shows a clickable PR link. Outside cmux, or if that fails, it
 # runs in the current terminal, except under REVIEW_WATCHER_PANE=1 (set by the
 # queue view), where it errors instead. The approval is recorded only once the
 # session is opened.
 #
 # Test hooks: REVIEW_WATCHER_HOME, REVIEW_WATCHER_CLAUDE_BIN, REVIEW_WATCHER_GH,
-# REVIEW_WATCHER_CMUX (cmux binary, default `cmux`).
+# REVIEW_WATCHER_CMUX (cmux binary, default `cmux`), REVIEW_WATCHER_SPLIT_SLEEP
+# (seconds between split retries, default 0.3).
 set -uo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -40,7 +46,7 @@ if [ $# -eq 0 ]; then
 fi
 case "$1" in
   help|-h|--help) exec python3 reviews.py help ;;
-  restore|rerun)
+  restore|rerun|dismiss)
     [ $# -eq 2 ] || { echo "usage: reviews.sh $1 <PR number>" >&2; exit 2; }
     exec python3 reviews.py "$1" "$2" ;;
 esac
@@ -88,6 +94,65 @@ BRANCH=$(git -C "$WCWD" symbolic-ref --quiet --short HEAD 2>/dev/null || true)
 WS_COMMAND="$RESUME"
 # `;` not `&&`: if wt fails, still resume (RESUME cds back to the worktree itself).
 [ -n "$BRANCH" ] && WS_COMMAND=$(printf 'wt %q --no-sync; %s' "$BRANCH" "$RESUME")
+# Sidebar PR link: cmux only finds one from a shell prompt on a branch, so a
+# detached run worktree never got one. Report it from the Claude pane directly.
+PR_URL="https://github.com/$REPO/pull/$PR"
+# `&!` (zsh) backgrounds it as a disowned child of the pane shell. cmux denies
+# socket lines from processes outside its tree (ppid chain), so the resends
+# must not be detached; see report-pr.py.
+WS_COMMAND=$(printf 'python3 %q %q %q &!; %s' "$DIR/report-pr.py" "$PR" "$PR_URL" "$WS_COMMAND")
+
+SPLIT_SLEEP="${REVIEW_WATCHER_SPLIT_SLEEP:-0.3}"
+
+# Print the first surface ref of workspace $1 (the Claude pane), retrying while the
+# new workspace settles. Never uses the focused workspace's ids.
+cmux_first_surface() {
+  local s
+  for _ in 1 2 3; do
+    s=$("$CMUX" list-pane-surfaces --workspace "$1" 2>/dev/null | grep -oE 'surface:[0-9]+' | head -1)
+    [ -n "$s" ] && { printf '%s\n' "$s"; return 0; }
+    sleep "$SPLIT_SLEEP"
+  done
+  return 1
+}
+
+# Split right/down with retry; prints the new surface ref. cmux can drop a split
+# while the source pane is still settling (same as _gx_new_split in .zshrc).
+cmux_split() { # <right|down> <surface> <workspace>
+  local s
+  for _ in 1 2 3; do
+    s=$("$CMUX" new-split "$1" --surface "$2" --workspace "$3" 2>/dev/null | grep -oE 'surface:[0-9]+' | head -1)
+    [ -n "$s" ] && { printf '%s\n' "$s"; return 0; }
+    sleep "$SPLIT_SLEEP"
+  done
+  return 1
+}
+
+cmux_cd() { # <surface> <dir>
+  "$CMUX" send --surface "$1" "cd $(printf '%q' "$2")" >/dev/null 2>&1 || true
+  "$CMUX" send-key --surface "$1" Return >/dev/null 2>&1 || true
+}
+
+# Detached run worktree: build the wt-style layout directly (Claude left, client
+# top-right, shell bottom-right). Does not need zsh/.zshrc and never applies the
+# wt "branch" label. Failures are reported but never block the review.
+build_detached_splits() { # <workspace>
+  local ws="$1" claude top bottom top_dir="$WCWD"
+  [ -d "$WCWD/clients/web" ] && top_dir="$WCWD/clients/web"
+  claude=$(cmux_first_surface "$ws") || { echo "review-open: could not find the Claude pane; no split panes" >&2; return 0; }
+  if top=$(cmux_split right "$claude" "$ws"); then
+    "$CMUX" rename-tab --surface "$top" "client" >/dev/null 2>&1 || true
+    cmux_cd "$top" "$top_dir"
+    if bottom=$(cmux_split down "$top" "$ws"); then
+      cmux_cd "$bottom" "$WCWD"
+    else
+      echo "review-open: bottom-right split failed" >&2
+    fi
+  else
+    echo "review-open: right split failed" >&2
+  fi
+  return 0
+}
 
 open_in_cmux() {
   [ -n "${CMUX_WORKSPACE_ID:-}" ] && command -v "$CMUX" >/dev/null 2>&1 || return 1
@@ -98,6 +163,8 @@ open_in_cmux() {
   # _gx_open_worktree renames it again to the branch.
   [ -n "$ws" ] || return 0
   "$CMUX" rename-workspace --workspace "$ws" "Review ${REPO##*/}#$PR" >/dev/null 2>&1 || true
+  # Branch mode: `wt` in the workspace builds the splits. Detached: build them here.
+  [ -z "$BRANCH" ] && build_detached_splits "$ws"
   "$CMUX" select-workspace --workspace "$ws" >/dev/null 2>&1 || true
 }
 

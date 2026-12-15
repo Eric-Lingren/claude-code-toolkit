@@ -1,0 +1,55 @@
+{
+  "rules_version": "1.0.0",
+  "default_pile": "ask",
+  "default_rule_id": "default-ask",
+  "rules": [
+    {
+      "id": "security-user-instruction-ask",
+      "description": "Security block wins over everything, including the user's own comments. Marked as the user's instruction.",
+      "requires": { "security_sensitive": true, "user_instruction": true },
+      "pile": "ask"
+    },
+    {
+      "id": "security-ask",
+      "description": "Dependency changes and comments touching CI, auth or secrets files go to Ask.",
+      "requires": { "security_sensitive": true },
+      "pile": "ask"
+    },
+    {
+      "id": "user-instruction-fix",
+      "description": "The user's own instruction comments go straight to Fix, exempt from the five conditions and the no-ticket rule.",
+      "requires": { "user_instruction": true, "security_sensitive": false },
+      "pile": "fix"
+    },
+    {
+      "id": "no-ticket-ask",
+      "description": "No ticket means every comment goes to Ask.",
+      "requires": { "ticket_present": false },
+      "pile": "ask"
+    },
+    {
+      "id": "fix-all-five",
+      "description": "Fix needs all five conditions.",
+      "requires": {
+        "security_sensitive": false,
+        "ticket_present": true,
+        "code_confirms_comment": true,
+        "on_changed_line": true,
+        "fits_scope": true,
+        "pr_did_not_drop_or_defer": true,
+        "small_no_design_choice": true
+      },
+      "pile": "fix"
+    },
+    {
+      "id": "ignore-praise-chatter-info",
+      "description": "Ignore is only praise, chatter and the user's informational notes.",
+      "requires": {
+        "security_sensitive": false,
+        "ticket_present": true,
+        "praise_chatter_or_info_note": true
+      },
+      "pile": "ignore"
+    }
+  ]
+}

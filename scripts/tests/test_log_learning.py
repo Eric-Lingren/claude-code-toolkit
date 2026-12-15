@@ -28,6 +28,7 @@ MINIMAL_SELF = {
     "fix": None,
     "evidence": [{"source": "transcript", "ref": "/tmp/transcript.md", "quote": "User said: 'do Y'"}],
     "confidence": "confirmed",
+    "correction_kind": "unsorted",
 }
 
 MINIMAL_ATTRIBUTION = {
@@ -44,6 +45,7 @@ MINIMAL_ATTRIBUTION = {
     "evidence": [{"source": "artifact", "ref": "docs/seeds/foo.json", "quote": "criterion X present in seed"}],
     "trace": {"seed": "docs/seeds/foo.json", "branch": "feat/bar"},
     "confidence": "candidate",
+    "correction_kind": "unsorted",
 }
 
 
@@ -69,6 +71,9 @@ def _validate(payload):
     schema = _load_schema()
     validator = _build_validator(schema)
     return list(validator.iter_errors(complete))
+
+
+pytestmark = pytest.mark.usefixtures("stamp_repo")
 
 
 # ── Schema tests ──────────────────────────────────────────────────────────────
@@ -287,7 +292,7 @@ class TestWriterRejectsMalformed:
         assert result.returncode == 1
 
 
-# ── Attribution spine: dotfiles_sha / dotfiles_dirty / session_id ─────────────
+# ── Stamped fields: dotfiles_sha, dotfiles_dirty, session_id ──────────────────
 
 SESSION_UUID = "3df6cc36-8bb6-485e-bab4-5e773c4a29e5"
 
@@ -304,6 +309,7 @@ def dotfiles_repo(tmp_path):
     repo = tmp_path / "dotfiles"
     repo.mkdir()
     _git(repo, "init", "-q")
+    _git(repo, "symbolic-ref", "HEAD", "refs/heads/main")
     (repo / "a.txt").write_text("one\n")
     _git(repo, "add", "a.txt")
     _git(repo, "commit", "-q", "-m", "init")
@@ -367,6 +373,27 @@ class TestWriterStampsAttribution:
         assert _run_stamped(MINIMAL_SELF, out, dotfiles_repo).returncode == 0
         assert _written(out)[0]["dotfiles_dirty"] is True
 
+    def test_dirty_ignores_learnings_file_and_change_records(self, tmp_path, dotfiles_repo):
+        learnings = dotfiles_repo / "claude-code-shared" / "learnings"
+        records = dotfiles_repo / "attribution" / "change-records"
+        learnings.mkdir(parents=True)
+        records.mkdir(parents=True)
+        (learnings / "unified-learnings.jsonl").write_text("")
+        (records / "chg-1.json").write_text("{}")
+        _git(dotfiles_repo, "add", "-A")
+        _git(dotfiles_repo, "commit", "-q", "-m", "seed files")
+        (learnings / "unified-learnings.jsonl").write_text('{"x": 1}\n')  # modified tracked
+        (records / "chg-2.json").write_text("{}")  # untracked
+        assert _run_stamped(MINIMAL_SELF, learnings, dotfiles_repo).returncode == 0
+        assert _written(learnings)[-1]["dotfiles_dirty"] is False
+
+    def test_dirty_still_true_for_other_files_beside_learnings_file(self, tmp_path, dotfiles_repo):
+        learnings = dotfiles_repo / "claude-code-shared" / "learnings"
+        learnings.mkdir(parents=True)
+        (dotfiles_repo / "a.txt").write_text("changed\n")
+        assert _run_stamped(MINIMAL_SELF, learnings, dotfiles_repo).returncode == 0
+        assert _written(learnings)[0]["dotfiles_dirty"] is True
+
     def test_session_id_null_without_uuid_in_refs(self, tmp_path, dotfiles_repo):
         out = tmp_path / "out"
         assert _run_stamped(_with_ref("docs/seeds/foo.json"), out, dotfiles_repo).returncode == 0
@@ -384,6 +411,7 @@ class TestWriterStampsAttribution:
 
     @pytest.mark.parametrize("field,value", [
         ("dotfiles_sha", "abc123"),
+        ("dotfiles_base_sha", "abc123"),
         ("dotfiles_dirty", False),
         ("session_id", SESSION_UUID),
     ])
@@ -399,6 +427,80 @@ class TestWriterStampsAttribution:
         assert _run_stamped(_with_ref(f"/t/{SESSION_UUID}.jsonl"), out, dotfiles_repo).returncode == 0
         errors = list(_build_validator(_load_schema()).iter_errors(_written(out)[0]))
         assert errors == [], [e.message for e in errors]
+
+
+def _commit(repo, message):
+    _git(repo, "commit", "-q", "--allow-empty", "-m", message)
+    return _head(repo)
+
+
+class TestWriterRecordsBothCommits:
+    def test_feature_branch_records_head_and_commit_shared_with_main(self, tmp_path, dotfiles_repo):
+        shared = _head(dotfiles_repo)
+        _git(dotfiles_repo, "checkout", "-q", "-b", "feat/x")
+        head = _commit(dotfiles_repo, "on branch")
+        _git(dotfiles_repo, "checkout", "-q", "main")
+        _commit(dotfiles_repo, "main moves on")
+        _git(dotfiles_repo, "checkout", "-q", "feat/x")
+        out = tmp_path / "out"
+        result = _run_stamped(MINIMAL_SELF, out, dotfiles_repo)
+        assert result.returncode == 0, result.stderr
+        rec = _written(out)[0]
+        assert rec["dotfiles_sha"] == head
+        assert rec["dotfiles_base_sha"] == shared
+
+    def test_origin_main_preferred_over_local_main(self, tmp_path, dotfiles_repo):
+        on_origin = _head(dotfiles_repo)
+        _git(dotfiles_repo, "update-ref", "refs/remotes/origin/main", on_origin)
+        local_only = _commit(dotfiles_repo, "not pushed")
+        _git(dotfiles_repo, "checkout", "-q", "-b", "feat/x")
+        head = _commit(dotfiles_repo, "on branch")
+        out = tmp_path / "out"
+        result = _run_stamped(MINIMAL_SELF, out, dotfiles_repo)
+        assert result.returncode == 0, result.stderr
+        rec = _written(out)[0]
+        assert rec["dotfiles_sha"] == head
+        assert rec["dotfiles_base_sha"] == on_origin != local_only
+
+    def _assert_refused(self, result, out, repo):
+        assert result.returncode != 0
+        assert "ERROR" in result.stderr and str(repo) in result.stderr
+        assert not (out / "unified-learnings.jsonl").exists()
+
+    def test_non_repo_directory_appends_nothing(self, tmp_path):
+        repo, out = tmp_path / "plain", tmp_path / "out"
+        repo.mkdir()
+        self._assert_refused(_run_stamped(MINIMAL_SELF, out, repo), out, repo)
+
+    def test_repo_without_main_appends_nothing(self, tmp_path, dotfiles_repo):
+        _git(dotfiles_repo, "branch", "-m", "main", "trunk")
+        out = tmp_path / "out"
+        self._assert_refused(_run_stamped(MINIMAL_SELF, out, dotfiles_repo), out, dotfiles_repo)
+
+    def test_unreadable_tree_status_appends_nothing(self, tmp_path, dotfiles_repo):
+        (dotfiles_repo / ".git" / "index").write_bytes(b"garbage")
+        out = tmp_path / "out"
+        self._assert_refused(_run_stamped(MINIMAL_SELF, out, dotfiles_repo), out, dotfiles_repo)
+
+    def test_existing_log_left_byte_identical_on_refusal(self, tmp_path):
+        repo, out = tmp_path / "plain", tmp_path / "out"
+        repo.mkdir()
+        out.mkdir()
+        log = out / "unified-learnings.jsonl"
+        log.write_text('{"id":"old"}\n')
+        assert _run_stamped(MINIMAL_SELF, out, repo).returncode != 0
+        assert log.read_text() == '{"id":"old"}\n'
+
+    def test_row_omitting_both_commit_fields_validates(self):
+        assert "dotfiles_sha" not in MINIMAL_SELF and "dotfiles_base_sha" not in MINIMAL_SELF
+        assert _validate({**_SERVER_STUB, **MINIMAL_SELF}) == []
+
+    def test_schema_declares_commit_fields_as_optional_strings(self):
+        schema = _load_schema()
+        for field in ("dotfiles_sha", "dotfiles_base_sha"):
+            assert schema["properties"][field]["type"] == "string"
+            assert field not in schema["required"]
+            assert _validate({**MINIMAL_SELF, field: None}) != []
 
 
 class TestSchemaAttributionSpine:
@@ -471,6 +573,8 @@ class TestAttributionTagFailSoft:
             "def tag_attribution(*a, **k):\n    raise RuntimeError('boom')\n"
         )
         (shared / "contracts").symlink_to(SHARED / "contracts")
+        # evidence_paths.py (path normalization) lives in scripts/shared
+        (shared / "scripts" / "shared").symlink_to(SHARED / "scripts" / "shared")
         out = tmp_path / "out"
         env = {
             **os.environ,
@@ -486,6 +590,42 @@ class TestAttributionTagFailSoft:
         assert len(rows) == 1
         assert "attribution_tag" not in rows[0]
         assert "WARNING: attribution_tag not set: boom" in result.stderr
+
+
+class TestStatusCountsFailSoft:
+    @pytest.mark.parametrize("body", [
+        "raise RuntimeError('boom at import')\n",
+        "def note_write(*a, **k):\n    raise RuntimeError('boom in note_write')\n",
+    ], ids=["import-raises", "note_write-raises"])
+    def test_counts_failure_still_writes_row(self, tmp_path, dotfiles_repo, body):
+        import os
+        import shutil
+        # Same layout as the tagging fail-soft test, but scripts/shared is a real dir of
+        # symlinks so learning_counts.py alone can be replaced with a broken stand-in.
+        shared = tmp_path / "shared"
+        learning = shared / "scripts" / "learning"
+        learning.mkdir(parents=True)
+        shutil.copy(LOG_LEARNING, learning / "log-learning.py")
+        (shared / "contracts").symlink_to(SHARED / "contracts")
+        shared_scripts = shared / "scripts" / "shared"
+        shared_scripts.mkdir()
+        for src in (SHARED / "scripts" / "shared").iterdir():
+            if src.name != "learning_counts.py":
+                (shared_scripts / src.name).symlink_to(src)
+        (shared_scripts / "learning_counts.py").write_text(body)
+        out = tmp_path / "out"
+        env = {
+            **os.environ,
+            "LOG_LEARNING_DEST": str(out),
+            "LOG_LEARNING_DOTFILES_DIR": str(dotfiles_repo),
+        }
+        result = subprocess.run(
+            [sys.executable, str(learning / "log-learning.py")],
+            input=json.dumps(MINIMAL_SELF), capture_output=True, text=True, env=env,
+        )
+        assert result.returncode == 0, result.stderr
+        assert len(_written(out)) == 1
+        assert "OK: appended learning entry" in result.stdout
 
 
 class TestDefaultJudgeCommandIsLockedDown:
@@ -543,3 +683,55 @@ class TestParseVerdict:
     ])
     def test_unreadable_or_invalid_returns_none(self, parse, text):
         assert parse(text) is None
+
+
+# ── correction_kind ───────────────────────────────────────────────────────────
+
+KINDS_FILE = SHARED / "scripts" / "learnings-lane" / "correction_kinds.json"
+ALLOWED_KINDS = [*json.loads(KINDS_FILE.read_text())["kinds"], "unsorted"]
+
+
+class TestCorrectionKind:
+    @pytest.mark.parametrize("kind", ALLOWED_KINDS)
+    def test_each_kind_is_accepted_and_stored(self, tmp_path, kind):
+        result = _run_writer({**MINIMAL_SELF, "correction_kind": kind}, learnings_dir=tmp_path)
+        assert result.returncode == 0, result.stderr
+        assert _written(tmp_path)[0]["correction_kind"] == kind
+
+    @pytest.mark.parametrize("payload", [
+        {k: v for k, v in MINIMAL_SELF.items() if k != "correction_kind"},
+        {**MINIMAL_SELF, "correction_kind": "vibes"},
+        {**MINIMAL_SELF, "correction_kind": None},
+        {**MINIMAL_SELF, "correction_kind": ["scope"]},
+    ], ids=["missing", "unknown", "null", "list"])
+    def test_missing_or_other_value_fails_and_appends_nothing(self, tmp_path, payload):
+        log = tmp_path / "unified-learnings.jsonl"
+        log.write_text("")
+        result = _run_writer(payload, learnings_dir=tmp_path)
+        assert result.returncode != 0
+        assert "correction_kind" in result.stderr
+        for kind in ALLOWED_KINDS:
+            assert kind in result.stderr
+        assert log.read_text() == ""
+
+    def test_schema_enum_equals_kinds_file_plus_unsorted(self):
+        schema = _load_schema()
+        assert sorted(schema["properties"]["correction_kind"]["enum"]) == sorted(ALLOWED_KINDS)
+        assert "correction_kind" not in schema["required"]
+
+    def test_stored_row_without_correction_kind_still_validates(self):
+        old = {k: v for k, v in MINIMAL_SELF.items() if k != "correction_kind"}
+        assert _validate(old) == []
+
+
+@pytest.mark.parametrize("doc", ["capture-learning", "attribution-tracer"])
+def test_capturing_agent_docs_define_every_kind(doc):
+    text = (SHARED / "agents" / "learning" / f"{doc}.md").read_text()
+    assert '"correction_kind"' in text
+    for kind in ALLOWED_KINDS:
+        assert f"- `{kind}`:" in text, kind
+
+
+def test_judge_doc_keeps_correction_kind():
+    text = (SHARED / "agents" / "learning" / "artifact-grounding-judge.md").read_text()
+    assert "correction_kind" in text

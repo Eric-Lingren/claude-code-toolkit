@@ -1,0 +1,10 @@
+{
+  "labels": [
+    {
+      "id": "31d7dc8d-ca08-422c-add2-0bb1b91c8858",
+      "label": "false_drop",
+      "labeler": "human",
+      "note": "Dropped as invalid contradicts_shared_resource. The fix (omit expected_visual_change in skills/debug/SKILL.md) is allowed by contracts/check-spec.md, where the field is optional (required: no). The task-schema types it as a string, so the learning's null-vs-schema problem is real."
+    }
+  ]
+}

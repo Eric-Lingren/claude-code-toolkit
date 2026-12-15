@@ -1,6 +1,7 @@
 """Tests for attribution-tracer.md agent contract."""
 
 import pathlib
+import re
 import pytest
 
 SHARED = pathlib.Path(__file__).resolve().parents[3] / "claude-code-shared"
@@ -119,3 +120,90 @@ class TestEscapePointProposal:
     def test_log_learning_validates_proposal(self, content):
         assert "log-learning.py" in content
         assert "validates" in content.lower() or "validated" in content.lower()
+
+
+def _known_names():
+    skills = {path.name for path in (SHARED / "skills").iterdir() if path.is_dir()}
+    agents = {path.stem for path in (SHARED / "agents").rglob("*.md")}
+    return skills | agents
+
+
+def _escape_point_names(content):
+    """Names the tracer prompt gives as escape-point layers: the slug-mapping bullets and the layer 4 list."""
+    names = set()
+    in_mapping = False
+    for line in content.splitlines():
+        if line.startswith("Map the escape point to a slug"):
+            in_mapping = True
+            continue
+        if in_mapping:
+            if not line.startswith("- "):
+                if names:
+                    in_mapping = False
+                continue
+            tail = re.search(r"escape point (?:is|may be) (.*)", line)
+            if tail:
+                names.update(re.findall(r"`([a-z0-9][a-z0-9-]*)`", tail.group(1)))
+        layer = re.search(r"implementation layer \(([^)]*)\)", line)
+        if layer:
+            text = layer.group(1).replace("or the implementing skill", "")
+            names.update(re.findall(r"[a-z][a-z0-9-]+", text))
+    return names
+
+
+class TestEscapePointNamesExist:
+    def test_mapping_names_are_extracted(self, content):
+        names = _escape_point_names(content)
+        assert {"to-tasks", "tdd", "grill-me", "grill-with-docs"} <= names
+
+    def test_every_named_skill_or_agent_exists(self, content):
+        missing = sorted(name for name in _escape_point_names(content) if name not in _known_names())
+        assert not missing, f"escape-point names with no skill/agent: {missing}"
+
+    def test_no_run_tasks_reference(self, content):
+        assert "run-tasks" not in content
+
+    def test_implementation_layer_names_build_code(self, content):
+        assert "(build-code, tdd, or the implementing skill)" in content
+        assert "escape point is `build-code` or `tdd`" in content
+
+
+def _step2(content):
+    return content.split("## Step 2")[1].split("## Step 3")[0]
+
+
+def _gate_bullets(content):
+    block = _step2(content).split("### Name the gate")[1].split("### Propose")[0]
+    return [line for line in block.splitlines() if line.startswith("- ")]
+
+
+class TestAlwaysNamesAnOwner:
+    def test_null_allowed_only_when_trace_is_gone(self, content):
+        step2 = _step2(content)
+        assert "only when the trace is truly gone" in step2
+        assert "`trace gone:`" in step2
+        assert "invalid" in step2
+
+    def test_step4_and_template_carry_the_rule(self, content):
+        step4 = content.split("## Step 4")[1].split("## Step 5")[0]
+        assert "truly gone" in step4 and "trace gone:" in step4
+        assert "null only when the trace is truly gone" in content
+
+    def test_requirement_class_maps_to_to_seed_or_to_tasks(self, content):
+        bullet = next(text for text in _gate_bullets(content) if "Missing requirement" in text)
+        assert "`to-seed`" in bullet and "`to-tasks`" in bullet
+
+    def test_reviewer_class_maps_to_pr_code_review_checklist(self, content):
+        bullet = next(text for text in _gate_bullets(content) if "reviewer should flag" in text)
+        assert "`pr-code-review`" in bullet and "checklist rule" in bullet
+
+    def test_writer_class_maps_to_tdd_or_build_code(self, content):
+        bullet = next(text for text in _gate_bullets(content) if "code writer should avoid" in text)
+        assert "`tdd`" in bullet and "`build-code`" in bullet
+
+    def test_gate_names_exist(self, content):
+        names = set()
+        for bullet in _gate_bullets(content):
+            names.update(re.findall(r"`([a-z][a-z0-9-]+)`", bullet.split(":", 1)[1] if ":" in bullet else bullet))
+        assert {"to-seed", "to-tasks", "pr-code-review", "tdd", "build-code"} <= names
+        assert {"to-seed", "to-tasks", "pr-code-review", "tdd", "build-code"} <= _known_names()

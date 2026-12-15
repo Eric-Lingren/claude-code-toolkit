@@ -1,0 +1,6 @@
+{
+  "dropped_but_needed_limit": 1,
+  "keep_rate_floor": 0.9,
+  "window": 30,
+  "min_reviewed": 10
+}

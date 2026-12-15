@@ -9,7 +9,7 @@ COMMAND=$(echo "$INPUT" | jq -r '.tool_input.command // ""')
 MATCHED=$(echo "$COMMAND" | grep -ioE \
   "curl[[:space:]].*\|[[:space:]]*(sh|bash|zsh|python|node|perl|ruby)\
 |wget[[:space:]].*\|[[:space:]]*(sh|bash|zsh|python|node|perl|ruby)\
-|\beval[[:space:]]+" \
+|(^|[^-_[:alnum:]])eval[[:space:]]+" \
   | head -1)
 
 if [ -n "$MATCHED" ]; then

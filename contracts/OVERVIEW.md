@@ -51,6 +51,7 @@ SEED (seed-schema.json v2)          TASK (task-schema.json v1)         RUNNER-RE
 |---|---|---|---|
 | Seed | `seed-schema.json` | `"2"` | `scripts/scaffolding/doc-filename.sh <slug> json` |
 | Task | `task-schema.json` | `"1"` | `scripts/scaffolding/task-filename.sh <slug>` |
+| Slices | `slices-schema.json` | `"1"` | n/a (written by to-slices) |
 | Runner result | `runner-result-schema.json` | `"1"` | n/a (inline agent response) |
 
 ## Validation
@@ -71,12 +72,16 @@ Exit 0 = valid. Non-zero = STOP, report stderr, do not proceed.
 
 - [task-contract.md](task-contract.md) + [task-schema.json](task-schema.json)
 - [seed-contract.md](seed-contract.md) + [seed-schema.json](seed-schema.json)
+- [slices-contract.md](slices-contract.md) + [slices-schema.json](slices-schema.json) — to-slices output: one-PR or split verdict with per-slice size, flags, score and band
+- [slice-ticket-contract.md](slice-ticket-contract.md) + [slice-ticket-request-schema.json](slice-ticket-request-schema.json) + [slice-ticket-result-schema.json](slice-ticket-result-schema.json) — requests to and results from the GitHub and Linear ticket adapters
+
+Slices naming: the plural `slices-*` names cover the whole plan (`slices-schema.json`, `slices-contract.md`). The singular `slice-*` names cover one slice (`slice-score-schema.json`, `slice-ticket-*`). The Linear agent keeps the plural `slices-ticket-linear`.
 - [runner-result-contract.md](runner-result-contract.md) + [runner-result-schema.json](runner-result-schema.json)
 - [change-record-contract.md](change-record-contract.md) + [change-record-schema.json](change-record-schema.json) — one record per merged change, written to `attribution/change-records/` by `scripts/attribution/write-change-records.py`
 
-### Capture
+### Ideas
 
-- [capture-issue-contract.md](capture-issue-contract.md) + [capture-issue-schema.json](capture-issue-schema.json) — captured idea or fix: validated and rendered into a four-section GitHub issue body by `scripts/capture/validate-capture.py`
+- [idea-issue-contract.md](idea-issue-contract.md) + [idea-issue-schema.json](idea-issue-schema.json) — idea (label idea or fix): validated and rendered into a four-section GitHub issue body by `scripts/idea/validate-idea.py`
 
 ### Verification I/O (to-seed adversary panel)
 

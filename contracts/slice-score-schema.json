@@ -1,0 +1,38 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "slice-score-schema",
+  "title": "SliceScore",
+  "description": "Score for one slice spec, returned by the slice-scorer agent. Same three fields the slices bot's models return: a complexity rating, a short explanation, and review flags.",
+  "type": "object",
+  "required": ["complexity", "explanation", "review_flags"],
+  "additionalProperties": false,
+  "properties": {
+    "complexity": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 10,
+      "description": "Estimated review and build complexity. 1 = trivial, 10 = very large or risky."
+    },
+    "explanation": {
+      "type": "string",
+      "description": "Short plain-language reason for the complexity score."
+    },
+    "review_flags": {
+      "type": "array",
+      "items": {"type": "string"},
+      "description": "Things a reviewer should look at closely. Empty when none."
+    }
+  },
+  "examples": [
+    {
+      "complexity": 2,
+      "explanation": "Copy change in one component with an existing test.",
+      "review_flags": []
+    },
+    {
+      "complexity": 8,
+      "explanation": "Adds a migration and changes billing proration across two services.",
+      "review_flags": ["schema migration", "billing logic", "cross-service change"]
+    }
+  ]
+}

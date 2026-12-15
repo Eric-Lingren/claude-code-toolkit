@@ -66,7 +66,7 @@ echo "install"
 out=$(bash "$SCRIPT" install 2>&1); rc=$?
 assert_eq "$rc" "0" "install exits 0"
 assert_eq "$(plutil -lint "$PLIST" >/dev/null 2>&1; echo $?)" "0" "plist passes plutil -lint"
-assert_eq "$(plutil -extract StartInterval raw "$PLIST")" "600" "StartInterval is 600"
+assert_eq "$(plutil -extract StartInterval raw "$PLIST")" "300" "StartInterval is 300"
 assert_eq "$(plutil -extract RunAtLoad raw "$PLIST")" "true" "RunAtLoad true"
 assert_eq "$(plutil -extract ProgramArguments.0 raw "$PLIST")" "/bin/bash" "runs /bin/bash"
 wsh="$(plutil -extract ProgramArguments.1 raw "$PLIST")"

@@ -1,0 +1,64 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "pr-revise-rules-schema",
+  "title": "PrReviseRules",
+  "description": "Versioned rules file that assigns a pile (fix, ask, ignore) to a PR review comment from its facts. Rules are checked in file order; the first whose requires all hold wins; no match gives default_pile. A fact is tri-state (true, false, unknown); a missing fact is unknown and never satisfies a requirement. The fact names (definitions.fact_name.enum) are defined here and nowhere else: the rules script and the exact-facts script read them from this file.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["rules_version", "default_pile", "default_rule_id", "rules"],
+  "properties": {
+    "rules_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$" },
+    "default_pile": { "$ref": "#/definitions/pile" },
+    "default_rule_id": { "$ref": "#/definitions/rule_id" },
+    "rules": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/definitions/rule" }
+    }
+  },
+  "definitions": {
+    "pile": { "type": "string", "enum": ["fix", "ask", "ignore"] },
+    "rule_id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" },
+    "fact_name": {
+      "type": "string",
+      "enum": [
+        "user_instruction",
+        "security_sensitive",
+        "ticket_present",
+        "code_confirms_comment",
+        "on_changed_line",
+        "fits_scope",
+        "pr_did_not_drop_or_defer",
+        "small_no_design_choice",
+        "praise_chatter_or_info_note"
+      ],
+      "description": "Fact names, each true, false or unknown. user_instruction: comment author is the user (GitHub author field). security_sensitive: dependency change, or comment touches CI, auth or secrets files. ticket_present: PR has a ticket. code_confirms_comment: code check confirms the comment is true. on_changed_line: comment is on a line this PR changed. fits_scope: fits ticket and PR scope. pr_did_not_drop_or_defer: PR description did not drop or defer it. small_no_design_choice: fix is small with no design choice. praise_chatter_or_info_note: only praise, chatter or the user's informational note."
+    },
+    "rule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "requires", "pile"],
+      "properties": {
+        "id": { "$ref": "#/definitions/rule_id" },
+        "description": { "type": "string" },
+        "requires": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": { "$ref": "#/definitions/fact_name" },
+          "additionalProperties": { "type": "boolean" }
+        },
+        "pile": { "$ref": "#/definitions/pile" }
+      }
+    }
+  },
+  "examples": [
+    {
+      "rules_version": "1.0.0",
+      "default_pile": "ask",
+      "default_rule_id": "default-ask",
+      "rules": [
+        { "id": "example", "requires": { "security_sensitive": true }, "pile": "ask" }
+      ]
+    }
+  ]
+}

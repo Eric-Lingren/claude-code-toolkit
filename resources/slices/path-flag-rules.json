@@ -1,0 +1,33 @@
+{
+  "rules": [
+    {
+      "flag": "infra",
+      "patterns": ["**/helm/**", "**/Dockerfile", "**/Dockerfile.*", "**/*.Dockerfile"]
+    },
+    {
+      "flag": "migration",
+      "patterns": ["**/migrations/**"]
+    },
+    {
+      "flag": "ci-deploy",
+      "patterns": [".github/workflows/**", ".circleci/**"]
+    },
+    {
+      "flag": "dependency",
+      "patterns": ["**/package.json", "**/pyproject.toml", "**/requirements.txt"]
+    },
+    {
+      "flag": "llm-prompt",
+      "patterns": [
+        "**/prompts/**",
+        "**/*.prompt",
+        "**/*.prompt.md",
+        "**/CLAUDE.md",
+        "**/AGENTS.md",
+        "**/SKILL.md",
+        ".claude/agents/**",
+        "**/agents/*.md"
+      ]
+    }
+  ]
+}

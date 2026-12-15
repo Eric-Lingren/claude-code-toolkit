@@ -10,7 +10,7 @@ from that config.
 |------|-------|--------|-----|
 | T1 | haiku | low | Pure lookup. No reasoning. (`how-to`, `find-work`) |
 | T2 | sonnet | medium | Mechanical, narrow scope. (`tasks-to-linear`, `run-task-followups`) |
-| T2L | sonnet | low | Mechanical, low effort. Short interactive flows that file a small artifact. (`capture`) |
+| T2L | sonnet | low | Mechanical, low effort. Short interactive flows that file a small artifact. (`capture-idea`) |
 | T3 | sonnet | high | Standard build. Default tier for unlisted skills. (most skills) |
 | T4 | opus | xhigh | Deep reasoning. (`grill-me`, `grill-with-docs`, `debug`, `improve-codebase-architecture`) |
 
@@ -48,10 +48,10 @@ the launcher passes that tier's model and effort as CLI flags. The sync ignores 
 
 | Session | Tier | Launcher |
 |---------|------|----------|
-| `capture-hotkey` | T1 (haiku, low) | `scripts/capture/capture` runs `claude --model haiku --effort low "/capture <text>"` |
+| `idea-hotkey` | T1 (haiku, low) | `scripts/idea/capture-idea` runs `claude --model haiku --effort low "/capture-idea <text>"` |
 
-The `/capture` skill itself is T2L (sonnet, low) for in-session use, `capture review` and
-`capture import`. The hotkey popup overrides it down to Haiku at launch. `capture-idea`
+The `/capture-idea` skill itself is T2L (sonnet, low) for in-session use, `review ideas` and
+`import ideas`. The hotkey popup overrides it down to Haiku at launch. `idea-scan`
 (agent) is T2 (sonnet). `export-tasks-github` stays T1 (haiku).
 
 ## Moving parts

@@ -39,7 +39,7 @@ LEARNING = {
     "lesson": "Always repro first.",
     "fix": "Make repro mandatory.",
     "evidence": [{"source": "artifact", "ref": "docs/x.json", "quote": "q"}],
-    "confidence": "candidate",
+    "confidence": "candidate", "correction_kind": "unsorted",
     "escape_point": {"path": "skills/debug/SKILL.md", "section": "## Instrument"},
 }
 
@@ -75,6 +75,7 @@ def _make_repo(tmp_path, merged_text=MERGED_TEXT, record_sections=None):
     skill.mkdir(parents=True)
     (skill / "SKILL.md").write_text(BASE_TEXT)
     _git(repo, "init", "-q")
+    _git(repo, "symbolic-ref", "HEAD", "refs/heads/main")
     _git(repo, "add", "-A")
     _git(repo, "commit", "-q", "-m", "base")
     base_sha = _git(repo, "rev-parse", "HEAD")
@@ -480,3 +481,174 @@ class TestJudgeDoc:
 
     def test_names_the_diff_helper(self, doc):
         assert "load-change-diff.py" in doc
+
+    @staticmethod
+    def _retarget_section(doc):
+        return doc.split("## Retarget check", 1)[1].split("\n## ", 1)[0]
+
+    def test_documents_retarget_check(self, doc):
+        assert "## Retarget check" in doc
+        assert "## Retarget check input" in self._retarget_section(doc)
+        assert "null_target_retry.py" in self._retarget_section(doc)
+
+    def test_retarget_check_input_fields_match_what_the_lane_sends(self, doc):
+        section = self._retarget_section(doc)
+        for field in ("improves", "problem", "lesson", "fix", "absence_anchor"):
+            assert f"`{field}`" in section
+
+    def test_retarget_check_keeps_verdict_schema_the_lane_reads(self, doc):
+        section = self._retarget_section(doc)
+        assert '"verdict": "pass"|"rejected"' in section
+        assert '"confidence": "confirmed"|"candidate"' in section
+        assert '"reason"' in section
+
+    def test_retarget_check_does_not_write(self, doc):
+        section = self._retarget_section(doc).lower()
+        assert "log-learning.py" in section
+        assert "do not call" in section
+
+
+class TestSingleDiffAndSingleLoad:
+    def test_one_git_diff_per_check_and_no_u0_run(self, tmp_path, monkeypatch):
+        repo, record = _make_repo(tmp_path)
+        helper = _load_helper()
+        recs = helper._records()
+        seen = []
+        real = recs.git
+        monkeypatch.setattr(helper, "_records", lambda: recs)
+        monkeypatch.setattr(recs, "git", lambda repo_, *args, **kwargs: seen.append(args) or real(repo_, *args, **kwargs))
+        helper.load_change_diff(record, "skills/debug/SKILL.md", "## Instrument", repo)
+        diffs = [args for args in seen if args and args[0] == "diff"]
+        assert len(diffs) == 1
+        assert "-U0" not in diffs[0]
+
+    @pytest.mark.parametrize("old, new", [
+        ("a\nb\nc\nd\ne\nf\ng\n", "a\nB\nc\nd\ne\nF\nG\nh\n"),   # two runs in one hunk, plus an append
+        ("a\nb\nc\nd\ne\n", "a\nc\nd\n"),                         # deletions, gap
+        ("a\nb\nc\n", "a\nb\nc\nd\ne\n"),                         # pure addition (old count 0)
+        ("a\nb\nc\n", "a\nx\ny\nc\n"),                            # replace 1 with 2
+        ("a\nb\nc", "a\nb\nc\nd"),                                # no newline at end of file
+    ])
+    def test_derived_hunks_match_git_u0(self, tmp_path, old, new):
+        repo = tmp_path / "r"
+        repo.mkdir()
+        tracked_file = repo / "f.txt"
+        tracked_file.write_text(old)
+        _git(repo, "init", "-q")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "a")
+        tracked_file.write_text(new)
+        full = subprocess.run(["git", "-C", str(repo), "diff", "--no-renames", "HEAD", "--", "f.txt"],
+                              capture_output=True, text=True, check=True).stdout
+        zero = subprocess.run(["git", "-C", str(repo), "diff", "-U0", "--no-renames", "HEAD", "--", "f.txt"],
+                              capture_output=True, text=True, check=True).stdout
+        helper = _load_helper()
+
+        def norm(text):  # drop the optional function-context suffix after the closing @@
+            return [line.split(" @@")[0] + " @@" if line.startswith("@@") else line for line in text.splitlines()]
+
+        header, hunks = helper._zero_context_hunks(full)
+        assert norm(header + "".join(hunks)) == norm(zero)
+
+    @pytest.mark.parametrize("old, new", [
+        (None, "# H\nfoo\nbar\n"),            # file added: git writes -0,0
+        ("a\nb\nc\nd\n", ""),                 # file emptied to 0 bytes: git writes +0,0
+        ("", "a\nb\n"),                       # empty file filled: -0,0
+        ("a\nb\n", None),                     # file deleted: +0,0
+    ])
+    def test_derived_hunks_match_git_u0_for_whole_file_changes(self, tmp_path, old, new):
+        repo = tmp_path / "r"
+        repo.mkdir()
+        tracked_file = repo / "f.txt"
+        (repo / "keep.txt").write_text("keep\n")
+        if old is not None:
+            tracked_file.write_text(old)
+        _git(repo, "init", "-q")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "a")
+        if new is None:
+            tracked_file.unlink()
+        else:
+            tracked_file.write_text(new)
+        _git(repo, "add", "-A")
+        full = subprocess.run(["git", "-C", str(repo), "diff", "--no-renames", "--cached", "--", "f.txt"],
+                              capture_output=True, text=True, check=True).stdout
+        zero = subprocess.run(["git", "-C", str(repo), "diff", "-U0", "--no-renames", "--cached", "--", "f.txt"],
+                              capture_output=True, text=True, check=True).stdout
+        helper = _load_helper()
+
+        def norm(text):
+            return [line.split(" @@")[0] + " @@" if line.startswith("@@") else line for line in text.splitlines()]
+
+        header, hunks = helper._zero_context_hunks(full)
+        assert norm(header + "".join(hunks)) == norm(zero)
+        for hunk in hunks:
+            assert helper.HUNK_START_RE.match(hunk), hunk
+
+    def test_added_file_section_edited_without_error(self, tmp_path):
+        repo = tmp_path / "dotfiles"
+        skill = repo / "claude-code-shared" / "skills" / "debug"
+        skill.mkdir(parents=True)
+        (repo / "README").write_text("x\n")
+        _git(repo, "init", "-q")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "base")
+        base_sha = _git(repo, "rev-parse", "HEAD")
+        (skill / "SKILL.md").write_text("# H\n\n## Instrument\n\nfoo\n")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "add")
+        record = {
+            "change_id": "chg-added", "touched_paths": [SKILL_PATH],
+            "base_sha": base_sha, "merged_sha": _git(repo, "rev-parse", "HEAD"),
+        }
+        got = _load_helper().load_change_diff(record, "skills/debug/SKILL.md", "## Instrument", repo)
+        assert got["section_edited"] is True
+        assert "+foo" in got["section_diff"]
+
+    def test_emptied_file_does_not_raise(self, tmp_path):
+        repo = tmp_path / "dotfiles"
+        skill = repo / "claude-code-shared" / "skills" / "debug"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text(BASE_TEXT)
+        _git(repo, "init", "-q")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "base")
+        base_sha = _git(repo, "rev-parse", "HEAD")
+        (skill / "SKILL.md").write_text("")
+        _git(repo, "commit", "-q", "-am", "empty")
+        record = {
+            "change_id": "chg-emptied", "touched_paths": [SKILL_PATH],
+            "base_sha": base_sha, "merged_sha": _git(repo, "rev-parse", "HEAD"),
+        }
+        got = _load_helper().load_change_diff(record, "skills/debug/SKILL.md", "## Instrument", repo)
+        assert got["section_edited"] is False
+        assert "-old instrument text" in got["diff"]
+
+    def test_change_records_loaded_once_per_run(self, tmp_path, stub, monkeypatch):
+        repo, record = _make_repo(tmp_path)
+        spec = importlib.util.spec_from_file_location("ll_once", LOG_LEARNING)
+        ll = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ll)
+        tagger_real = ll._load_script("tag-attribution.py", "tag_attribution_once")
+        calls = []
+        orig_load = tagger_real.load_changes
+
+        def counting(directory):
+            calls.append(str(directory))
+            return orig_load(directory)
+
+        tagger_real.load_changes = counting
+        real_load = ll._load_script
+        monkeypatch.setattr(ll, "_load_script",
+                            lambda filename, module_name: tagger_real if filename == "tag-attribution.py" else real_load(filename, module_name))
+        monkeypatch.setenv("LOG_LEARNING_DOTFILES_DIR", str(repo))
+        monkeypatch.setenv("LOG_LEARNING_DEST", str(tmp_path / "out"))
+        monkeypatch.setenv("LOG_LEARNING_JUDGE_CMD", f"{sys.executable} {stub}")
+        monkeypatch.setenv("STUB_CALLS", str(tmp_path / "calls.txt"))
+        monkeypatch.setenv("STUB_MODE", "keep")
+        monkeypatch.setattr(ll, "LEARNINGS_DIR", tmp_path / "out")
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(LEARNING)))
+        ll.main()
+        row = json.loads((tmp_path / "out" / "unified-learnings.jsonl").read_text().splitlines()[0])
+        assert row["attribution_tag"]["kind"] == "regression_of"  # verifier ran, so both paths used the records
+        assert len(calls) == 1

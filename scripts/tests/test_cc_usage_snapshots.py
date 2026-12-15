@@ -274,10 +274,43 @@ def test_default_report_dir_matches_weekly_run(monkeypatch):
     monkeypatch.delenv("CC_USAGE_REPORT_DIR", raising=False)
     monkeypatch.setenv("CC_USAGE_HOST", "alpha")
     m = load_module("cc_usage_benchmark_default_dir")
-    weekly = (SCRIPT.parent / "weekly-usage-report.sh").read_text()
-    assert "${CC_USAGE_REPORT_DIR:-$HOME/.dotfiles/claude-code-shared/usage-reports}" in weekly
     assert m.REPORT_DIR == str(pathlib.Path.home()
                                / ".dotfiles/claude-code-shared/usage-reports")
+
+
+def test_weekly_run_default_dir_matches_benchmark_default(monkeypatch, tmp_path):
+    """Run the weekly script with CC_USAGE_REPORT_DIR unset and a fake HOME.
+
+    The shell default must land its output under <home>/.dotfiles/
+    claude-code-shared/usage-reports, the same dir the benchmark defaults to.
+    """
+    import subprocess
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+    stub_benchmark = tmp_path / "stub-benchmark.py"
+    stub_benchmark.write_text("print('stub benchmark')\n")
+    stub_tool = tmp_path / "stub-tool.sh"
+    stub_tool.write_text("#!/bin/bash\necho stub\n")
+    stub_tool.chmod(0o755)
+    env = {
+        "PATH": "/usr/bin:/bin",
+        "HOME": str(fake_home),
+        "TMPDIR": str(tmp_path),
+        "CC_USAGE_BENCHMARK": str(stub_benchmark),
+        "CC_CHANGE_RECORDS_WRITER": str(stub_tool),
+        "CC_DRIFT_ALERT": str(stub_tool),
+    }
+    monkeypatch.delenv("CC_USAGE_REPORT_DIR", raising=False)
+    run = subprocess.run(["/bin/bash", str(SCRIPT.parent / "weekly-usage-report.sh")],
+                         capture_output=True, text=True, env=env)
+    assert run.returncode == 0, run.stderr
+    expected_dir = fake_home / ".dotfiles/claude-code-shared/usage-reports"
+    assert expected_dir.is_dir()
+    assert list(expected_dir.glob("usage-*.txt"))
+    assert (expected_dir / "digest-latest.txt").exists()
+    monkeypatch.setenv("HOME", str(fake_home))
+    benchmark = load_module("cc_usage_benchmark_default_dir_fake")
+    assert pathlib.Path(benchmark.REPORT_DIR) == expected_dir
 
 
 def snap_file(path, weeks):

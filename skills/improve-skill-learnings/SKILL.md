@@ -7,7 +7,9 @@ description: >
   ≤ 10 learnings also offers "run all" for that target. Validation is lazy —
   runs per-learning just before drafting, not upfront in batch. Run-all loops
   through every target and learning automatically with a y/n per diff. Covers
-  all four improves_type values: skill, agent, process, contract.
+  all four improves_type values: skill, agent, process, contract. For a skill
+  with an eval.json it also proposes a test case (a scenario plus scripted
+  assertions) beside the diff, approved together with it.
 model: sonnet
 effort: high
 invokedBy: human
@@ -16,41 +18,6 @@ invokedBy: human
 # Improve Skill Learnings
 
 Apply captured learnings from `unified-learnings.jsonl` to their target files.
-
-## Headless mode (`--headless <target>`)
-
-Invoked as `/improve-skill-learnings --headless <target>`. This is a mode of this
-skill, not a separate skill: the Step 4 validator prompt and the Step 6 drafter
-prompt are read from this file by the driver, never copied. Without `--headless`,
-ignore this section and follow Steps 1 to 9 unchanged. Not used by the seed bank
-pickup flow.
-
-Fixed answers, no questions asked:
-
-- The target is the argument. No Step 2 picker, no run-all prompt.
-- Every root-cause cluster of the target runs (clusterer, then `cluster_flags.py`).
-- The per-diff `Apply?` prompt is auto-yes: the PR is the review.
-- Contract drift (the Step 6 type-drift check firing) marks the cluster
-  `needs-grill` and makes no commit for it. Clusters flagged by `cluster_flags.py`
-  are `needs-grill` too.
-
-Run the driver and stop; do not run Steps 1 to 9:
-
-```bash
-python3 ~/.dotfiles/claude-code-shared/scripts/learnings-lane/headless_run.py \
-  --target <target> --run-file <run-file.json>
-```
-
-Rules the driver enforces:
-
-- It never calls `update-learning.py` and never touches `unified-learnings.jsonl`.
-  Stale, invalid, retarget, and needs-grill verdicts go to the run file, whose
-  shape is `scripts/learnings-lane/run-file-contract.json` (check it with
-  `validate_run_file.py`).
-- One commit per root-cause cluster, with a trailer listing the member learning
-  ids that were applied: `Learning-Ids: id1,id2`.
-- Models are reached through `$CLAUDE_BIN -p` (Haiku for validation), so tests
-  swap in a stub binary.
 
 ## Step 1: Load and filter learnings
 
@@ -158,13 +125,42 @@ in the remaining slots. Lower-ranked targets stay reachable via the built-in
 Collect all captured entries for the selected target (by their `id` values from
 step 1).
 
+**Auto-triage (before the picker shows).** When a target is picked, run
+`python3 ~/.dotfiles/claude-code-shared/scripts/learnings-lane/interactive_run.py pick <target> <scratchpad>/triage.json`.
+It runs the validator only over the target's backlog (no splitting, no drafting) and prints one summary.
+Rows triaged in the last 30 days (`triaged_at`) are skipped. Ask one y/n. On `y` run
+`interactive_run.py apply <scratchpad>/triage.json`: it writes the stale, invalid, retarget and
+needs-human-review marks and stamps `triaged_at` on every row checked. On `n` run nothing: every row stays
+`captured` and nothing is stamped. The same summary also covers the owner pass: triage is the caller of
+`scripts/learnings-lane/null_target_retry.py`, which runs over the untargeted rows (`improves` null, about 83 on
+the first triage). Its candidates are the gate-class skills (to-seed, to-tasks, tdd, build-code,
+pr-code-review), a skill in the row's `skills_run` tried first. The script-grounded absence anchor and the independent judge both
+have to pass: such a row gets that owner and is promoted from `candidate` to `confirmed` on `y`; any other row stays
+`candidate` and unowned. Nothing is applied in the owner pass, and it is still the one y/n. `triaged_at` caches it,
+so a second triage skips the rows already stamped. If the script says "Nothing to triage", ask nothing. There is no standalone
+triage subcommand. Then reload the target's rows (Step 3) and show the picker.
+
+**Explain the triage question in plain English.** Do not paste the raw script output or the id list as the
+question. The user must be able to answer without knowing the terms. Say, with the counts from this run:
+
+- This is a cleanup of the backlog before any fix is drafted. No skill file is edited.
+- How many of the target's learnings were checked, and what would be marked (stale, invalid, moved to another
+  owner, needs a human look). If all were skipped, say they were already checked in the last 30 days.
+- How many learnings that had no owner would get one, as a count per skill, and how many stay unowned.
+  "Candidate to confirmed" means the lesson passed a script check and an independent judge.
+- `y` saves those labels in `unified-learnings.jsonl` and records the rows as reviewed. `n` saves nothing.
+  Either way the next step is picking a learning to apply.
+
+Count the per-skill numbers from the output lines. Show ids only if the user asks.
+
 ### Run-all mode
 
 When `run_all = true`:
 
 1. Work through targets in rank order. Skip `__unassigned__` targets unless
    that is the only one.
-2. For each target, print a progress header:
+2. For each target, run the auto-triage above as the target is reached (one y/n per
+   target), then print a progress header:
    `--- Target <X>/<Y>: <slug> (<N> learnings) ---`
 3. Iterate through the target's learnings using the pick-one loop (Steps 5–7).
    Lazy per-learning validation (Step 4) still applies — each learning is
@@ -182,181 +178,54 @@ When `run_all = true`:
 Skip batch validation. Each learning is validated lazily in Step 4 when the
 user selects it. This keeps parallel agent output out of the session context.
 
-Step 1 prints only IDs. Fetch the full fields for the target's captured
-entries. Set `TARGET` to the selected slug (`__unassigned__` for unassigned).
-In run-all mode, rerun this for each target.
+Step 1 prints only IDs. Fetch the numbered picker lines for the target's
+captured entries. Set `<slug>` to the selected target (`__unassigned__` for
+unassigned). In run-all mode, rerun this for each target.
 
 ```bash
-TARGET='<slug>' python3 - <<'PYEOF'
-import json, os
-
-target = os.environ["TARGET"]
-path = os.path.expanduser(
-    "~/.dotfiles/claude-code-shared/learnings/unified-learnings.jsonl"
-)
-keys = ("id", "improves", "improves_type", "reported_by", "problem", "lesson", "fix")
-try:
-    with open(path) as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                e = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if e.get("status", "captured") != "captured":
-                continue
-            if (e.get("improves") or "__unassigned__") != target:
-                continue
-            print(json.dumps({k: e.get(k) for k in keys}))
-except FileNotFoundError:
-    pass
-PYEOF
+python3 ~/.dotfiles/claude-code-shared/scripts/learnings-lane/interactive_run.py list '<slug>'
 ```
 
-Each output line is one entry. This output is the only source of entry fields.
-Step 5 shows `problem` from it. Step 4 and Step 6 fill `{id}`, `{improves}`,
-`{improves_type}`, `{problem}`, `{lesson}` and `{fix}` verbatim from it. Never
-paraphrase them. Never compose them from memory. If an entry is missing from
-the output, rerun this step before dispatching any agent.
+Each output line is one entry: its number and `problem`, with ` [inferred lesson]`
+on candidate rows. Step 5 shows these lines as-is. The pipeline reads the full
+rows itself from the learnings file, so never paste or paraphrase entry fields
+into a prompt.
 
 Then go to Step 5.
 
-## Step 4: Validate one learning (lazy — called per pick from Step 5)
+## Step 4: Validate (a stage of the interactive pipeline, run per pick from Step 5)
 
-Spawn ONE Haiku validation agent for the selected learning. Build `path_candidates`
-based on `improves_type`:
+Validation is not a prompt in this file. The pipeline script runs the validator
+with `~/.dotfiles/claude-code-shared/scripts/learnings-lane/validator_prompt.md`,
+the single definition of done for a learning. Do not
+copy that prompt here and do not spawn your own validation agent.
 
-| improves_type | Paths to check (in order) |
-|---------------|--------------------------|
-| `skill`       | `~/.dotfiles/claude-code-shared/skills/<improves>/SKILL.md` |
-| `agent`       | First hit of `find ~/.dotfiles/claude-code-shared/agents -name '<improves>.md'`, else `~/.dotfiles/claude-code-shared/agents/<improves>.md` |
-| `process`     | `~/.dotfiles/claude-code-shared/resources/<improves>.md`, then `~/.dotfiles/claude-code-shared/resources/<improves>.json` |
-| `contract`    | `~/.dotfiles/claude-code-shared/contracts/<improves>.json`, then `~/.dotfiles/claude-code-shared/contracts/<improves>.md` |
+You do not call a stage by hand. Step 6 runs the whole pipeline in one command:
+split into requirements, validate, draft. This step
+only describes what the validator verdicts mean for the learning row.
 
-After the declared type's paths, append the other three types' paths (same
-slug) as fallback candidates, in table order.
+| Verdict | What the pipeline does |
+|---------|------------------------|
+| `valid`, `partial` | drafts the requirement against the resolved file |
+| `already_present` | needs a quote the script confirms; the row becomes `stale` at apply |
+| `no_longer_relevant` | the row becomes `stale` at apply |
+| `invalid`, `no_applicable_target` | the row becomes `invalid` at apply |
+| `misrouted` | the row is retargeted at apply (status stays `captured`) |
+| anything unusable | `needs-human-review`; never mapped to stale |
 
-Resolve the `agent` row with the recursive find every time it is used. Agent
-files can be nested (e.g. `agents/seed-review/<improves>.md`). The flat path alone
-misses them.
-
-**Unassigned entries (`improves` is null):** Use `reported_by` as the slug.
-List all four types' paths for it, in table order. If `reported_by` is also
-null, pass an empty list. These paths are a starting point only. The
-validator greps for the real owner. Do not add custom rules to the prompt.
-
-Pass this prompt to the Haiku agent (model: haiku). Fill the learning entry
-fields verbatim from the Step 3 fetch output:
-
-```
-You are a learning validation agent. Assess one learning entry and return a JSON verdict.
-
-Learning entry:
-  id: {id}
-  improves: {improves}
-  improves_type: {improves_type}
-  problem: {problem}
-  lesson: {lesson}
-  fix: {fix}
-
-Target file paths to check (in order):
-{path_candidates}
-
-Steps:
-1. Check whether each path exists (use Bash: test -f <path> && echo exists).
-   If {improves} is null, skip the rest of this step. The paths come from the
-   reporter, not an owner. If none exist, go to step 5.
-   If none exist → return {"id": "{id}", "verdict": "invalid", "reason": "file_not_found", "file_path": null}
-   If the first existing path belongs to a different type than {improves_type} →
-   return {"id": "{id}", "verdict": "misrouted", "reason": "type_mismatch", "file_path": "<path>", "suggested_improves": "{improves}", "suggested_improves_type": "<type of that path>"}
-2. Read the first file that exists (Read tool).
-3. Does the file ALREADY contain the substance of the fix or lesson?
-   If yes → return {"id": "{id}", "verdict": "stale", "reason": "already_applied", "file_path": "<path>"}
-   Also check for partial coverage. The file may hold the core lesson but omit
-   one dimension (a trigger, scenario, or criterion). If so → return
-   {"id": "{id}", "verdict": "partial", "reason": "partial_coverage", "file_path": "<path>",
-   "existing_line": <line number of the existing coverage>, "missing": "<the omitted dimension>"}
-4. Does this file itself perform the action the fix changes (e.g. edit code, spawn
-   the agent, run the command)? If it only delegates that action to another skill
-   or agent (e.g. an orchestrator skill that hands code edits to a runner agent) →
-   return {"id": "{id}", "verdict": "misrouted", "reason": "<delegate file path>",
-   "file_path": "<path>", "suggested_improves": "<slug>", "suggested_improves_type": "<skill|agent|process|contract>"}
-5. Does the step or mechanism the fix changes live in a DIFFERENT file? (e.g. the
-   fix edits an evidence-pack step, but this file has none.) Grep
-   ~/.dotfiles/claude-code-shared/{skills,agents,resources,contracts} for the
-   mechanism's distinctive terms. If exactly one other file clearly owns it →
-   return {"id": "{id}", "verdict": "misrouted", "reason": "<owner file path>",
-   "file_path": "<path>", "suggested_improves": "<slug>", "suggested_improves_type": "<skill|agent|process|contract>"}
-   Before returning misrouted in step 4 or 5, read the suggested owner's file and
-   confirm it performs the action itself. A name in the fix text is not proof of
-   ownership. If the owner only delegates, do not return misrouted; go to step 6.
-6. Has the file changed so significantly that the lesson is no longer relevant?
-   If yes → return {"id": "{id}", "verdict": "stale", "reason": "no_longer_relevant", "file_path": "<path>"}
-7. Does the fix contradict a shared managed resource the target is meant to
-   follow? Such resources include files the target pulls in by a managed marker
-   block (e.g. `<!-- learning-capture:start -->`) and files it references by
-   path under ~/.dotfiles/claude-code-shared/resources/. Grep each one for the
-   fix's distinctive terms and read the matching sections. A fix that changes
-   the resource itself is not a contradiction. Only a fix that makes the target
-   diverge from the resource counts. If it does →
-   return {"id": "{id}", "verdict": "invalid", "reason": "contradicts_shared_resource", "file_path": "<path>", "resource_path": "<resource path>"}
-   If the conflict is unclear, do not return invalid. Continue to step 8.
-8. If {improves} is null and no file owns the mechanism →
-   return {"id": "{id}", "verdict": "no_applicable_target", "reason": "no_owner", "file_path": null}
-9. Otherwise → return {"id": "{id}", "verdict": "valid", "reason": "ok", "file_path": "<path>"}
-
-Return ONLY the JSON object. No prose.
-```
-
-### Apply the verdict
-
-- **`invalid` with reason `file_not_found`:** Confirm before marking. Run
-  `find ~/.dotfiles/claude-code-shared -name '<improves>.*'`. If it hits, use
-  the first hit as `file_path`. If its type (derived below) matches
-  `improves_type`, treat the verdict as `valid`. Otherwise treat it as
-  `misrouted` with the derived slug and type. Only mark `invalid` if find
-  returns nothing.
-- **`stale` or `invalid`:** Run update-learning.py to mark it. Print a one-line
-  note. Remove from the picker list. Return to Step 5.
-  ```bash
-  python3 ~/.dotfiles/claude-code-shared/scripts/learning/update-learning.py \
-    --id <id> --status <stale|invalid>
-  ```
-- **`misrouted`:** Retarget via update-learning.py (status stays `captured`).
-  Print a one-line note. Remove from the picker list. Return to Step 5.
-  ```bash
-  python3 ~/.dotfiles/claude-code-shared/scripts/learning/update-learning.py \
-    --id <id> \
-    --improves <suggested_improves> \
-    --improves-type <suggested_improves_type>
-  ```
-- **`no_applicable_target`:** No file owns the fix. Mark it `invalid`. Print a
-  one-line note. Remove from the picker list. Return to Step 5.
-  ```bash
-  python3 ~/.dotfiles/claude-code-shared/scripts/learning/update-learning.py \
-    --id <id> --status invalid
-  ```
-- **Malformed verdict:** Read its prose. If it names another owner, handle as
-  `misrouted`; otherwise as `stale`.
-- **`valid` with `file_path` outside path candidates** (compare after expanding
-  `~`): treat as `misrouted`. Derive slug and type from the path:
-  `skills/<slug>/SKILL.md` → skill, `agents/<slug>.md` → agent,
-  nested `agents/<subdir>/<slug>.md` → agent (slug = file basename),
-  `resources/<slug>.md|json` → process, `contracts/<slug>.json|md` → contract.
-- **`valid`:** Set `file_path` as the canonical target path. Proceed to Step 6.
-- **`partial`:** Handle like `valid`. Set `file_path` and proceed to Step 6.
-  Carry `existing_line` and `missing` into the drafter prompt.
-
-No validation summary block is printed. Validation is silent except for a
-brief inline note when a learning is discarded or retargeted.
+None of these row changes happen while you validate. They are listed in the
+proposal and written only after the user approves (Step 7). A requirement the
+drafter could not do is listed under **Not applied**; the learning is still
+proposed with the requirements that were drafted, and you review every diff. A
+learning where nothing was drafted stays `captured`.
 
 ## Step 5: Pick-one loop — show learnings and let user choose
 
 Display ALL captured learnings for the target as a numbered sub-list (no
 pre-filtering). Show only the `problem` field per entry (one line each),
-taken from the Step 3 fetch output.
+taken from the Step 3 list output. A row whose `confidence` is `candidate` gets
+the suffix ` [inferred lesson]` (`interactive_run.py list <target>` prints the lines this way). Candidate rows are
+otherwise treated like confirmed rows: selectable and applied through the same path.
 These have not been validated yet — validation runs when one is selected.
 
 ```
@@ -374,59 +243,53 @@ global run-all is not active, also offer "Run all <N> for <target>". This
 applies even when the global `TOTAL > 10` hid the Step 2 run-all option. If you
 use AskUserQuestion, pass this option first and fill the remaining slots with
 the top learnings. When selected, set `target_run_all = true`. Then work
-through every remaining learning in list order: Step 4, then Step 6, then Step
-7. Do not show the picker between learnings. Each diff still gets its own y/n.
+through every remaining learning in list order: Step 6, then Step 7. Do not show the picker between learnings. Each diff still gets its own y/n.
 When the list is empty, go to Step 8.
+
+**Theme clusters (interactive):** When a target has more than 10 remaining
+learnings, group them by shared theme (for example, "invented or overstated
+claims in synthesis") and offer each group of 3 or more as a pick, such as
+"Cluster: <theme> (<N> learnings)". The numbered list stays reachable. When a
+cluster is picked:
+
+1. Run Step 6 once with every member id. Stale, invalid and retargeted members
+   drop out of the diff without blocking the rest.
+2. Present one combined requirements list and diff and one y/n. On `y`, run Step 7: one
+   commit, each member marked `applied`.
+3. A member that needs a change in a file other than the target, such as a
+   script or an agent prompt, is not folded into the diff. List it under
+   **Side fixes (not applied)** in the presentation, and repeat the list in
+   the Step 8 summary. Leave it `captured` if the side fix is its only substance.
 
 Wait for user response. If "done" or equivalent, jump to Step 8 (summary).
 
-When the user picks a number: run **Step 4** (validate that one learning).
-Proceed based on the verdict — Step 4 either returns to this list (stale /
-invalid / misrouted) or proceeds to Step 6 (valid or partial).
+When the user picks a number: run **Step 6** for that learning. The pipeline
+validates it (Step 4 describes the verdicts) and the proposal shows the outcome.
 
-## Step 6: Draft diff for selected learning
+## Step 6: Run the pipeline and show the requirements and diff
 
-Read the target file (resolved `file_path` from validation). Spawn a
-session-model agent (subagent_type: general-purpose) with this prompt:
+Run the pipeline for the learning (or the members of a theme cluster) in one
+command. It writes a proposal file and prints the requirements and the diff. It writes
+nothing else: no target file, no commit, no learning row.
 
-**Always spawn the drafting agent. Drafting the diff inline in your own turn is
-a process violation, because the drafter works from the file and the learning
-alone, without this session's context and assumptions. You may add extra
-constraints to its prompt (style rules, which section to touch), not the diff.**
-
-Fill `{id}`, `{problem}`, `{lesson}` and `{fix}` verbatim from the Step 3
-fetch output. Never paraphrase them.
-
-For a `partial` verdict, append this constraint to the drafter prompt:
-`Existing coverage is at line {existing_line}. Extend that text. Add only: {missing}. Do not duplicate what is already there.`
-
+```bash
+python3 ~/.dotfiles/claude-code-shared/scripts/learnings-lane/interactive_run.py \
+  propose <target> <id1,id2,...> <scratchpad>/proposal.json
 ```
-You are drafting a unified diff to apply ONE learning to a target file.
 
-Target file: {file_path}
+`interactive_run.py` imports the shared pipeline modules (`requirement_split`,
+`validator_stage`, `requirement_drafter`). The drafter prompt is
+`scripts/learnings-lane/drafter_prompt.md`. Always use the script. Drafting a diff
+inline in your own turn is a process violation, because the drafter works from
+the file and the learning alone. Do not paste or paraphrase either prompt here.
 
-Current file content:
-<file>
-{full content of file_path}
-</file>
+To show the proposal again: `interactive_run.py show <scratchpad>/proposal.json`.
 
-Learning to apply:
-  id: {id}
-  problem: {problem}
-  lesson: {lesson}
-  fix: {fix}
-
-Instructions:
-1. Read the learning's `fix` field carefully.
-2. Produce a standard unified diff (diff -u format) suitable for `patch -p0`.
-3. Be minimal and surgical. Do not rewrite sections unrelated to this learning.
-4. Include 3 context lines before and after each change hunk.
-5. If the lesson or fix uses absolute language (must, always, never), check
-   for edge cases where it does not hold. If any exist, use softer framing.
-   Flag the case as a risk or a question instead of a hard rule.
-6. Return ONLY the diff, starting with "--- " and ending after the last hunk.
-   No prose, no explanation.
-```
+For a theme cluster, pass all member ids to one `propose` call. The drafter
+consolidates by requirement, one at a time per file. A member that needs a change
+in a file other than its target (a script, an agent prompt) is listed under
+**Not applied**; repeat that list under **Side fixes (not applied)** in the Step 8
+summary.
 
 Before presenting, check contract edits for type drift. If the target is a
 contract `.md` and the diff changes a field's type or shape, grep that field
@@ -436,95 +299,144 @@ If the schema or a consumer still expects the old shape, flag the mismatch
 with the diff. Ask whether to extend the change to those files. Skip this
 check for wording-only contract edits.
 
-Present the diff to the user. Show the actual diff, not a prose walkthrough of
-it. Format rules:
+Bash output is collapsed in the user's terminal, so the user cannot see it.
+Copy the full script output into your own reply text before asking for approval.
+Never summarize hunks, never write "see diff above", and never ask the y/n
+question until every `diff` fence is in your message. Do this on every
+approval prompt, including each learning in a run-all loop.
 
-- One numbered section per file. A diff touching several files gets several
-  sections.
-- Each section header names the file and the learning it addresses. Write the
-  learning as a one-line summary of `problem`, so the user knows why this file
-  is changing without scrolling back.
-- Put each file's hunks in a fence tagged `diff` so added lines render green
-  and removed lines red. An untagged fence renders every line the same color.
-- Trim displayed context to 1 line per hunk. Strip `@@` headers. Elide long
-  unchanged lines with `...`. Break long added prose lines at about 100 chars
-  so nothing wraps mid-word. This is display only. Apply from the full
-  drafter diff in Step 7.
-- After the last section, add a short **My take** list (2 to 4 bullets): soft
-  spots, a hunk worth dropping, risks. Offer matching choices in the prompt.
+Present the script output as printed: the **Requirements** (each requirement
+drafted, with its file), the **Not applied** list, then one numbered section per
+file with its hunks in a `diff` fence, then the **Proposed test case** when the
+script printed one (see below). After the last section add a short
+**My take** list (2 to 4 bullets): soft spots, a hunk worth dropping, risks.
 
-````
-**1. `<file_path>`**
-Learning: <one-line summary of problem>
+### Test case for a skill with an eval.json
 
-```diff
- <1 line of context>
--<removed line>
-+<added line>
+When the target is a skill that has a real benchmark definition
+(`skills/improve-skill-benchmarks/runs/<skill>/eval.json`, a skill is
+scorable when that file has 5 or more scenarios, `config.scorable` in `config.py`) **and the skill has 10 or more usable
+corrections** (`eval_case.eligible`, which reuses `eval_eligibility.compute_eligible`), `propose` also drafts one test case for the
+situation the learning is about: one scenario plus 1 to 3 assertions. The
+drafting is a headless call restricted like the other drafter calls (Read, Grep
+and Glob only, `dontAsk`, a timeout), made by the script from
+`scripts/learnings-lane/test_case_prompt.md`. Do not draft a test case inline in
+your own turn.
+
+- **Prefers `check` assertions.** An assertion that a script can decide from the
+  skill's output (`regex`, `json_schema`; the drafter never writes a `command`
+  check) carries a `check` and needs no rubric. A judged rubric assertion
+  appears only when no script can decide it. The `check` formats are in
+  `skills/improve-skill-benchmarks/resources/eval-json-example.md`.
+- **Assertions apply to every scenario** in the file, so each one is a property
+  any correct run of the skill has; the new scenario is the situation that
+  tempts the skill to break it.
+- **Validated before it is shown.** The script checks the draft with the
+  `eval_checks.py validate` logic on the merged file. A draft that fails is
+  dropped: the output says `None proposed.` with the reason, and the diff
+  proceeds without a test case.
+- **Shown beside the diff.** The output lists the scenario, each assertion (and
+  whether it is scripted or judged) and the `eval.json` diff. One `y` approves
+  the diff and the test case together. A cluster gets one test case for the
+  whole proposal.
+- **Below 10 corrections, no benchmark steps.** The learning is still applied
+  to the skill, but no test case is drafted and no background benchmark starts.
+  When the skill crosses 10, `scripts/learnings-lane/eval_backfill.py` builds
+  test cases from all its corrections, already-applied ones included, each
+  checked with `admission_gate.admit` (fails before the fix commit, passes after).
+- **No `eval.json`, no test case.** A skill without one, and the three stubs
+  (`run-tasks`, `run-task-followups`, `tasks-to-linear`), print no test case
+  section and are never written to. Do not write evals for them.
+- **Nothing is written at propose time.** `eval.json` changes only at apply.
+
 ```
-
-**2. `<next file_path>`**
-Learning: <one-line summary of problem>
-
-```diff
-...
-```
-
-**My take**
-- <soft spot or risk>
-- <hunk worth dropping, if any>
-
 Apply? [y/n]
-````
+```
 
 Wait for response.
 
-- `n` or rejection: Print "Skipped." Do NOT mark the learning as applied.
-  Jump back to Step 5 (show remaining list without the skipped one).
+- `y` to the diff but `n` to the test case: run Step 7 as
+  `... apply <scratchpad>/proposal.json no-test-case`. `eval.json` stays
+  byte-identical.
+- `n` or rejection: Print "Skipped." Run nothing else. Every learning row and
+  every `eval.json` is unchanged. Jump back to Step 5 (show remaining list without the skipped one).
 - `y` or acceptance: Proceed to Step 7.
 
-## Step 7: Apply, commit, and loop
+## Step 7: Apply after approval, then loop
 
-Apply each hunk of the approved diff with the Edit tool. Do NOT pipe the diff
-to `patch`. Agent-generated diffs pass through model text output and may
-contain HTML-escaped entities (e.g. `&lt;`, `&gt;`, `&amp;`) that corrupt a
-patch. Use the literal file text as `old_string`/`new_string`. Match the raw
-text first (files may legitimately contain `&amp;`, `&lt;`, `&gt;`); unescape
-entities only as a fallback when the raw `old_string` is not found.
-
-If an Edit fails (old_string not found), the diff's context drifted from the
-real file. That is a drafting failure, not a problem with the learning. Re-read
-the file and re-anchor the hunk against the current text once. If it still
-fails, report the error and skip. Leave the learning `captured` (it stays in
-the backlog for a later run). Jump back to Step 5 with the remaining list.
-
-Mark the learning as applied:
+Only after `y`. Apply from the proposal file, never from a diff you retyped:
 
 ```bash
-python3 ~/.dotfiles/claude-code-shared/scripts/learning/update-learning.py \
-  --id <id> --status applied
+python3 ~/.dotfiles/claude-code-shared/scripts/learnings-lane/interactive_run.py \
+  apply <scratchpad>/proposal.json
 ```
 
-Commit:
+The script refuses if a target file (or the `eval.json`) changed since the
+proposal. Otherwise it writes the files, adds the approved test case to the
+skill's `eval.json` (an atomic replace, in the same commit), makes one commit
+carrying a single `Learning-Ids` trailer, then updates the learning rows through
+`update-learning.py`: the stored requirements, `applied`, and the stale, invalid,
+retarget and needs-human-review marks from Step 4. A refused apply is a drafting
+problem, not a problem with the learning: leave the rows `captured`, run `propose`
+once more, and if it refuses again report the error and skip. Jump back to Step 5.
 
-```bash
-git add <file_path>
-git commit -m "improve(<target>): apply learning <short problem summary>"
-```
+**Background benchmark.** When the apply commits to a scorable skill (an `eval.json`
+with 5 or more scenarios), `apply` queues the commit in `benchmark-pending.json` in
+the lane state dir. It starts no model run. The first apply of the session records
+its parent as the base; each later apply moves the head forward. The whole session
+is scored once, in Step 8, not once per commit. A skill that is not scorable queues
+nothing. The post-merge hook never starts a benchmark.
 
-Keep the commit message subject under 50 chars. Use a truncated version of the
-`problem` field if needed.
+**Write-back discovery.** `apply` commits on the current branch and opens no PR. The
+lane's write-back (`lane_writeback.py`) makes no gh call: it reads the change records
+(`attribution/change-records/`) whose lane is `learnings`. A record gets that lane from
+the `Learning-Ids` trailer `apply` writes, so a direct commit on main and a rebase-merged
+PR are verified the same way once the commit reaches main and the post-merge job has
+written its record. No branch name or PR label is needed. Dotfiles PRs are merged with
+rebase merge only: each apply commit lands on main as its own commit, with its own change
+record, so its learnings get their own `merged_sha`. A rebased commit has no `(#N)`
+subject suffix, so its record has no `pr:` ref and no CI snapshot, and write-back sets no
+`pr_url`. Theme clusters stay: members share one diff, one commit and one `merged_sha`.
+
+**When `merged_sha` appears.** Only after the apply commit reaches `main` and a pull or merge
+runs the post-merge hook in the main checkout (`.githooks/post-merge`, active through
+`core.hooksPath`). The record writer scans the first-parent line of `main` only, so an apply
+commit that sits on a feature branch (for example `feat/skill-benchmark-trust`) is not picked
+up before the merge: the row stays `applied` with no `merged_sha`. A rebase merge sets
+`merged_sha` to the rebased commit on `main`, one per apply commit; the branch commit's own
+sha is never used. What the user must do: merge the branch to `main` with rebase merge
+("Rebase and merge" on GitHub, which keeps each commit's `Learning-Ids` trailer), then pull
+in the main checkout so the hook runs. If the merge takes longer than 7 days after the apply,
+the row goes back to `captured` (its stored quote is kept) and a late merge still verifies it.
+Run the job by hand with `scripts/attribution/commit-change-records.sh` then
+`scripts/learnings-lane/lane_writeback.py --no-push`. The hook job needs `jsonschema` for
+`/usr/bin/python3` (`pip3 install jsonschema`), or it writes no records.
 
 **Auto-loop:** Remove the applied learning from the list. If learnings remain
 for the current target, jump back to Step 5 and show the updated list. When
-`target_run_all = true`, skip the list and validate the next learning. If
-none remain, print "All learnings for <target> done." then:
+`target_run_all = true`, skip the list and run the pipeline for the next
+learning. If none remain, print "All learnings for <target> done." then:
 - In single-target mode: continue to Step 8.
 - In run-all mode: advance to the next target (Step 2 run-all logic).
 
 ## Step 8: Summary report
 
-Re-read unified-learnings.jsonl to tally the remaining backlog:
+First, start the session's one background benchmark per queued skill. Run it once,
+here, after the last apply of the session (single-target and run-all alike):
+
+```bash
+python3 ~/.dotfiles/claude-code-shared/scripts/learnings-lane/interactive_run.py benchmark
+```
+
+It prints `benchmark started: <skill> <base>..<head>` per skill, or `no pending
+benchmark`. Each run is detached: it scores base and head against the post-apply
+`eval.json` and stores the result under head in `benchmarks.json`. Runs hold a lock,
+so they go one at a time. Unfinished cases are dropped, and before and after are
+compared on the cases both finished (at least 80% of them). A run stops starting
+cases once it hits the usage limit. A drop larger than the skill's noise-floor
+threshold is recorded as dropped. The run uses your session's model access.
+
+Then re-read unified-learnings.jsonl to tally the remaining backlog:
 
 ```bash
 python3 - <<'PYEOF'
@@ -581,6 +493,9 @@ This skill's slug is `improve-skill-learnings`.
 <!-- learning-capture:end -->
 
 ## Step 9: Final outcome line
+
+Any suggestion for the user at the end of the session (a side fix, a follow-up, a
+next target) is printed as plain text. Never use AskUserQuestion for it.
 
 After the learning-capture agent finishes (or while it runs in background),
 print a single concise outcome line so the user sees the result without scrolling

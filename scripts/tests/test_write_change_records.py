@@ -621,13 +621,73 @@ def test_squash_commit_with_learning_ids_trailer(repo, tmp_path):
     assert {"x", "y"} <= set(rec["source_refs"])
 
 
-def test_direct_commit_on_main_gets_no_record(repo, tmp_path):
-    direct = squash_commit(repo, {SCRIPT_FILE: "print('q')\n"},
-                           "Tweak the logger", "2026-10-06T12:00:00+00:00")
+SKILL_FILE = "claude-code-shared/skills/debug/SKILL.md"
+
+
+def test_direct_skill_commit_without_trailers_gets_manual_record(repo, tmp_path):
+    direct = squash_commit(repo, {SKILL_FILE: SKILL_MD.replace("Add logging.", "Add tracing.")},
+                           "Tweak the debug skill", "2026-10-06T12:00:00+00:00")
+    rec = only_record(repo, tmp_path)
+    assert rec["lane"] == "manual"
+    assert rec["merged_sha"] == direct
+    assert rec["kind"] == "skill"
+    assert rec["touched_units"] == ["skill:debug"]
+    assert rec["source_refs"] == []
+    assert rec["ci_snapshot"] is None
+
+
+def test_direct_commit_lane_comes_from_trailers(repo, tmp_path):
+    squash_commit(repo, {SCRIPT_FILE: "print('l')\n"},
+                  "Apply cluster\n\nLearning-Ids: L-1", "2026-10-06T12:00:00+00:00")
+    squash_commit(repo, {SKILL_FILE: SKILL_MD + "\nmore\n"},
+                  "Apply seed\n\nSeed-Id: seed-d1", "2026-10-07T12:00:00+00:00")
+    out = tmp_path / "changes"
+    run_writer(repo, out)
+    by_lane = {r["lane"]: r for r in records(out).values()}
+    assert set(by_lane) == {"learnings", "seed"}
+    assert "L-1" in by_lane["learnings"]["source_refs"]
+    assert "seed-d1" in by_lane["seed"]["source_refs"]
+
+
+def test_direct_commits_touching_only_non_code_files_get_no_record(repo, tmp_path):
+    shas = [
+        squash_commit(repo, {"claude-code-shared/learnings/unified-learnings.jsonl":
+                             '{"id": "L-1"}\n{"id": "L-2"}\n'},
+                      "Add learning rows", "2026-10-06T12:00:00+00:00"),
+        squash_commit(repo, {"claude-code-shared/scripts/tests/test_x.py": "pass\n"},
+                      "Add a test", "2026-10-07T12:00:00+00:00"),
+        squash_commit(repo, {"claude-code-shared/publish.json": "{}\n"},
+                      "Edit config", "2026-10-08T12:00:00+00:00"),
+        squash_commit(repo, {"claude-code-shared/resources/x.md": "# x\n"},
+                      "Edit resources", "2026-10-09T12:00:00+00:00"),
+        squash_commit(repo, {"README.md": "changed\n"}, "Edit readme", "2026-10-10T12:00:00+00:00"),
+    ]
     out = tmp_path / "changes"
     result = run_writer(repo, out)
     assert result["written"] == []
-    assert direct in result["ignored"]
+    assert set(shas) <= set(result["ignored"])
+
+
+def test_ignored_sha_is_reevaluated_when_the_classify_rule_changes(repo, tmp_path, monkeypatch):
+    """A sha remembered as ignored under the old rules is judged again once classify_path changes."""
+    # Cached as non-qualifying: it touches no code.
+    cached = merge_branch(repo, "docs/cfg", 90, {"claude-code-shared/publish.json": "{}\n"},
+                          "2026-10-06T12:00:00+00:00")
+    out = tmp_path / "changes"
+    assert cached in run_writer(repo, out)["ignored"]
+    assert wcr.load_ignored_shas(repo, wcr.DEFAULT_PREFIX) == {cached}
+    old_hash = wcr.classification_rules_hash()
+
+    # Rule change: the cached sha now qualifies.
+    real_classify = wcr.classify_path
+    monkeypatch.setattr(wcr, "classify_path",
+                        lambda rel: ("script", f"script:{rel}") if rel == "publish.json"
+                        else real_classify(rel))
+    assert wcr.classification_rules_hash() != old_hash
+    assert wcr.load_ignored_shas(repo, wcr.DEFAULT_PREFIX) == set()
+    result = run_writer(repo, out)
+    assert cached not in result["ignored"]
+    assert len(result["written"]) == 1
 
 
 def test_non_qualifying_squash_commit_gets_no_record(repo, tmp_path):
@@ -724,6 +784,39 @@ def test_squash_manual_record_resolves_head_sha_through_pr(repo, tmp_path, monke
     rec = only_record(repo, tmp_path)
     assert rec["ci_snapshot"]["head_sha"] == "c" * 40
     assert rec["ci_snapshot"]["head"] == HEAD_RESULTS
+
+
+def test_snapshot_lookup_targets_the_test_workflow(repo, tmp_path, monkeypatch):
+    monkeypatch.setenv("STUB_GH_MODE", "ok")
+    assert wcr.fetch_ci_snapshot("o/r", head_sha="abc") is not None
+    calls = (tmp_path / "gh.log").read_text()
+    assert "--workflow test.yml" in calls
+    assert "test-snapshot.yml" not in calls
+
+
+def test_snapshot_lookup_filters_runs_on_event_and_success(repo, tmp_path, monkeypatch):
+    monkeypatch.setenv("STUB_GH_MODE", "ok")
+    assert wcr.fetch_ci_snapshot("o/r", head_sha="abc") is not None
+    (list_call,) = [log_line for log_line in (tmp_path / "gh.log").read_text().splitlines()
+                    if log_line.startswith("run list")]
+    assert "--event pull_request" in list_call
+    assert "--status success" in list_call
+
+
+def test_manual_merge_without_pr_ref_skips_gh_lookup(repo, tmp_path, monkeypatch):
+    monkeypatch.setenv("STUB_GH_MODE", "ok")
+    git(repo, "checkout", "-q", "-b", "feat/nopr", "main")
+    write(repo, SCRIPT_FILE, "print('nopr')\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "work", date="2026-10-05T12:00:00+00:00")
+    git(repo, "checkout", "-q", "main")
+    git(repo, "merge", "--no-ff", "-q", "feat/nopr", "-m", "Merge branch 'feat/nopr'",
+        date="2026-10-05T12:00:00+00:00")
+    rec = only_record(repo, tmp_path)
+    assert rec["lane"] == "manual"
+    assert not any(source_ref.startswith("pr:") for source_ref in rec["source_refs"])
+    assert rec["ci_snapshot"] is None
+    assert not (tmp_path / "gh.log").exists()  # gh never invoked
 
 
 def test_gh_failing_leaves_ci_snapshot_null_and_still_writes(repo, tmp_path, monkeypatch):
@@ -881,3 +974,231 @@ def test_ci_guards_cap_key_counts_to_schema_max_properties():
     assert wcr._valid_diff_doc({"totals": ok})
     assert not wcr._valid_diff_doc({"totals": big})
     assert not wcr._valid_diff_doc({f"k{i}": 1 for i in range(21)})
+
+
+# --- subprocess cost: sections and ignored merges ------------------------------------------------
+
+REVERT_SH = SHARED / "scripts" / "attribution" / "change-revert.sh"
+
+
+def _spy_git(monkeypatch):
+    calls = []
+    real_git = wcr.git
+
+    def spy(repo, *args, **kwargs):
+        calls.append(args)
+        return real_git(repo, *args, **kwargs)
+
+    monkeypatch.setattr(wcr, "git", spy)
+    return calls
+
+
+def test_sections_for_many_markdown_files_use_constant_git_calls(repo, tmp_path, monkeypatch):
+    names = ["alpha", "beta", "gamma", "delta"]
+    files = {f"claude-code-shared/skills/{name}/SKILL.md": SKILL_MD for name in names}
+    merge_branch(repo, "feat/many", 60, files, "2026-10-05T12:00:00+00:00")
+    changed = {f"claude-code-shared/skills/{name}/SKILL.md":
+               SKILL_MD.replace("Add logging.", f"Add logging for {name}.") for name in names}
+    changed["claude-code-shared/skills/delta/SKILL.md"] = SKILL_MD.replace(
+        "Intro text.", "Intro text, changed.")
+    merge_branch(repo, "feat/many2", 61, changed, "2026-10-06T12:00:00+00:00")
+    calls = _spy_git(monkeypatch)
+    out = tmp_path / "changes"
+    run_writer(repo, out)
+    section_diffs = [call for call in calls if call[:1] == ("diff",) and "-U0" in call]
+    shows = [call for call in calls if call[:1] == ("show",)]
+    cat_files = [call for call in calls if call[:1] == ("cat-file",)]
+    assert len(section_diffs) == 2  # one per merge, not one per file
+    assert shows == []
+    assert cat_files == [("cat-file", "--batch")] * 2  # one batch per merge, not one per file
+    by_pr = {rec["source_refs"][0]: rec for rec in records(out).values()}
+    second = {(entry["path"], entry["section"]) for entry in by_pr["pr:61"]["sections"]}
+    assert ("claude-code-shared/skills/alpha/SKILL.md", "## Instrument") in second
+    assert ("claude-code-shared/skills/delta/SKILL.md", "(preamble)") in second
+    assert len(by_pr["pr:61"]["sections"]) == 4
+
+
+def test_sections_batch_handles_odd_names_and_deleted_files(repo, tmp_path):
+    odd = "claude-code-shared/skills/odd name/SKILL.md"
+    tabbed = "claude-code-shared/skills/tab\there/SKILL.md"
+    gone = "claude-code-shared/skills/gone/SKILL.md"
+    merge_branch(repo, "feat/odd", 62, {odd: SKILL_MD, tabbed: SKILL_MD, gone: SKILL_MD},
+                 "2026-10-05T12:00:00+00:00")
+    base = git(repo, "rev-parse", "HEAD")
+    git(repo, "checkout", "-q", "-b", "feat/odd2", "main")
+    write(repo, odd, SKILL_MD.replace("Apply the fix.", "Apply a better fix."))
+    write(repo, tabbed, SKILL_MD.replace("Step one.", "Step uno."))
+    (Path(repo) / gone).unlink()
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "odd change", date="2026-10-06T12:00:00+00:00")
+    git(repo, "checkout", "-q", "main")
+    git(repo, "merge", "--no-ff", "-q", "feat/odd2", "-m", "Merge pull request #63 from x/odd2",
+        date="2026-10-06T12:00:00+00:00")
+    merged = git(repo, "rev-parse", "HEAD")
+    got = wcr.derive_sections_for_paths(repo, base, merged, [odd, tabbed, gone])
+    assert got == {odd: ["## Fix"], tabbed: ["## Reproduce"], gone: []}
+
+
+def test_ignored_merge_is_not_rediffed_on_the_next_run(repo, tmp_path, monkeypatch):
+    readme = merge_branch(repo, "docs/readme", 70, {"claude-code-shared/publish.json": "{}\n"},
+                          "2026-10-06T12:00:00+00:00")
+    out = tmp_path / "changes"
+    first = run_writer(repo, out)
+    assert readme in first["ignored"]
+
+    def boom(*args, **kwargs):
+        raise AssertionError("changed_paths must not run for a remembered ignored merge")
+
+    monkeypatch.setattr(wcr, "changed_paths", boom)
+    second = run_writer(repo, out)
+    assert readme in second["ignored"]
+    assert second["errors"] == []
+
+
+def test_ignored_cache_stays_out_of_the_worktree(repo, tmp_path):
+    merge_branch(repo, "docs/readme", 71, {"claude-code-shared/publish.json": "{}\n"},
+                 "2026-10-06T12:00:00+00:00")
+    run_writer(repo, tmp_path / "changes")
+    assert git(repo, "status", "--porcelain") == ""
+    assert (Path(repo) / ".git" / wcr.IGNORED_CACHE_NAME).is_file()
+
+
+def test_dry_run_does_not_remember_ignored_merges(repo, tmp_path):
+    merge_branch(repo, "docs/readme", 72, {"claude-code-shared/publish.json": "{}\n"},
+                 "2026-10-06T12:00:00+00:00")
+    run_writer(repo, tmp_path / "changes", dry_run=True)
+    assert not (Path(repo) / ".git" / wcr.IGNORED_CACHE_NAME).exists()
+
+
+def test_ignored_cache_is_keyed_by_prefix(repo, tmp_path):
+    sha = merge_branch(repo, "feat/other", 73, {"other/skills/x/SKILL.md": "# x\n"},
+                       "2026-10-06T12:00:00+00:00")
+    out = tmp_path / "changes"
+    assert sha in run_writer(repo, out)["ignored"]
+    # A different prefix is a different question: the remembered answer must not apply.
+    result = run_writer(repo, out, prefix="other/")
+    assert len(result["written"]) == 1
+
+
+def test_corrupt_ignored_cache_is_treated_as_empty(repo, tmp_path):
+    sha = merge_branch(repo, "docs/readme", 74, {"claude-code-shared/publish.json": "{}\n"},
+                       "2026-10-06T12:00:00+00:00")
+    (Path(repo) / ".git" / wcr.IGNORED_CACHE_NAME).write_text("{not json")
+    assert sha in run_writer(repo, tmp_path / "changes")["ignored"]
+
+
+def test_ignored_cache_is_dropped_when_classification_rules_change(repo, tmp_path, monkeypatch):
+    sha = merge_branch(repo, "docs/readme", 75, {"claude-code-shared/docs/notes.md": "# n\n"},
+                       "2026-10-06T12:00:00+00:00")
+    out = tmp_path / "changes"
+    assert sha in run_writer(repo, out)["ignored"]
+    assert wcr.load_ignored_shas(repo, wcr.DEFAULT_PREFIX) == {sha}
+
+    # A rule change makes docs/ a script: the remembered merge must be evaluated again.
+    original = wcr.classify_path
+
+    def widened(rel):
+        if rel.startswith("docs/"):
+            return "script", f"script:{rel}"
+        return original(rel)
+
+    monkeypatch.setattr(wcr, "classify_path", widened)
+    assert wcr.load_ignored_shas(repo, wcr.DEFAULT_PREFIX) == set()
+    result = run_writer(repo, out)
+    assert sha not in result["ignored"]
+    assert len(result["written"]) == 1
+
+
+def test_ignored_cache_is_pruned_to_merges_inside_the_since_window(repo, tmp_path):
+    old = merge_branch(repo, "docs/old", 76, {"claude-code-shared/publish.json": "{}\n"},
+                       "2026-01-05T12:00:00+00:00")
+    recent = merge_branch(repo, "docs/recent", 77, {"claude-code-shared/publish.json": "{\"a\": 1}\n"},
+                          "2026-10-06T12:00:00+00:00")
+    out = tmp_path / "changes"
+    run_writer(repo, out)
+    assert wcr.load_ignored_shas(repo, wcr.DEFAULT_PREFIX) == {old, recent}
+
+    # Nothing new is ignored, but the window moved past `old`: the saved set must shrink.
+    wcr.write_change_records(repo, out, since="2026-06-01", ref="main")
+    assert wcr.load_ignored_shas(repo, wcr.DEFAULT_PREFIX) == {recent}
+
+
+def test_ignored_cache_prunes_while_saving_newly_ignored_merges(repo, tmp_path):
+    old = merge_branch(repo, "docs/old", 78, {"claude-code-shared/publish.json": "{}\n"},
+                       "2026-01-05T12:00:00+00:00")
+    out = tmp_path / "changes"
+    run_writer(repo, out)
+    assert wcr.load_ignored_shas(repo, wcr.DEFAULT_PREFIX) == {old}
+    fresh = merge_branch(repo, "docs/fresh", 79, {"claude-code-shared/publish.json": "{\"b\": 2}\n"},
+                         "2026-10-07T12:00:00+00:00")
+    wcr.write_change_records(repo, out, since="2026-06-01", ref="main")
+    assert wcr.load_ignored_shas(repo, wcr.DEFAULT_PREFIX) == {fresh}
+
+
+def test_ignored_cache_without_rules_version_is_dropped(repo):
+    cache = Path(repo) / ".git" / wcr.IGNORED_CACHE_NAME
+    cache.write_text(json.dumps({wcr.DEFAULT_PREFIX: ["a" * 40]}))
+    assert wcr.load_ignored_shas(repo, wcr.DEFAULT_PREFIX) == set()
+
+
+def test_unwritable_ignored_cache_does_not_break_the_run(repo, tmp_path):
+    sha = merge_branch(repo, "docs/readme", 80, {"claude-code-shared/publish.json": "{}\n"},
+                       "2026-10-06T12:00:00+00:00")
+    # A directory where the cache file belongs makes both the read and the replace fail.
+    (Path(repo) / ".git" / wcr.IGNORED_CACHE_NAME).mkdir()
+    result = run_writer(repo, tmp_path / "changes")
+    assert sha in result["ignored"]
+    assert result["errors"] == []
+
+
+def test_save_ignored_shas_swallows_write_failure(repo, monkeypatch):
+    def refuse(self, *args, **kwargs):
+        raise PermissionError("read-only git dir")
+
+    monkeypatch.setattr(Path, "write_text", refuse)
+    wcr.save_ignored_shas(repo, wcr.DEFAULT_PREFIX, {"a" * 40})
+    monkeypatch.undo()
+    assert wcr.load_ignored_shas(repo, wcr.DEFAULT_PREFIX) == set()
+
+
+def _failing_common_dir(monkeypatch):
+    real_git = wcr.git
+
+    def fake(repo, *args, **kwargs):
+        if args[:2] == ("rev-parse", "--git-common-dir"):
+            return subprocess.CompletedProcess(args, 128, stdout="", stderr="fatal")
+        return real_git(repo, *args, **kwargs)
+
+    monkeypatch.setattr(wcr, "git", fake)
+
+
+def test_ignored_cache_path_is_none_when_rev_parse_fails(repo, monkeypatch):
+    _failing_common_dir(monkeypatch)
+    assert wcr._ignored_cache_path(repo) is None
+
+
+def test_ignored_cache_path_is_none_when_rev_parse_prints_nothing(repo, monkeypatch):
+    monkeypatch.setattr(
+        wcr, "git", lambda *args, **kwargs: subprocess.CompletedProcess(args, 0, stdout="\n", stderr=""))
+    assert wcr._ignored_cache_path(repo) is None
+
+
+def test_run_without_a_cache_location_still_returns_its_result(repo, tmp_path, monkeypatch):
+    sha = merge_branch(repo, "docs/readme", 81, {"claude-code-shared/publish.json": "{}\n"},
+                       "2026-10-06T12:00:00+00:00")
+    _failing_common_dir(monkeypatch)
+    out = tmp_path / "changes"
+    assert wcr.load_ignored_shas(repo, wcr.DEFAULT_PREFIX) == set()
+    wcr.save_ignored_shas(repo, wcr.DEFAULT_PREFIX, {sha})
+    result = run_writer(repo, out)
+    assert sha in result["ignored"]
+    assert result["errors"] == []
+    monkeypatch.undo()
+    assert not (Path(repo) / ".git" / wcr.IGNORED_CACHE_NAME).exists()
+
+
+def test_change_id_width_matches_change_revert_pattern():
+    """The sha length in a chg- id is one number: CHANGE_ID_HEX here, {N} in change-revert.sh."""
+    text = REVERT_SH.read_text()
+    assert f"^chg-[0-9a-f]{{{wcr.CHANGE_ID_HEX}}}$" in text
+    assert "CHANGE_ID_HEX" in text

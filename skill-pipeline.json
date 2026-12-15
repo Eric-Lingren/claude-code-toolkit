@@ -23,6 +23,11 @@
         {"skill": "prototype", "when": "exploring the idea first"}
       ]
     },
+    "to-slices": {
+      "next": [
+        {"skill": "to-tasks", "when": "a one-PR seed is ready to turn into tasks"}
+      ]
+    },
     "to-spec": {
       "next": [
         {"skill": "to-tasks", "when": "PRD is approved and ready to break into tasks"}

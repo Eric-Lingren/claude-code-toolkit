@@ -3,8 +3,8 @@
 
 Reads a partial learning entry as JSON from stdin. Rejects any caller-provided
 server-injected fields (schema_version, id, timestamp, dotfiles_sha,
-dotfiles_dirty, session_id, attribution_tag), injects them, validates
-against learning-schema.json, then atomically appends to
+dotfiles_base_sha, dotfiles_dirty, session_id, attribution_tag), injects them,
+validates against learning-schema.json, then atomically appends to
 claude-code-shared/learnings/unified-learnings.jsonl.
 
 Usage:
@@ -15,11 +15,14 @@ Usage:
         extracted from the transcript at log time. Without it, behavior is unchanged.
 
 Caller supplies all fields EXCEPT: schema_version, id, timestamp, dotfiles_sha,
-dotfiles_dirty, session_id, attribution_tag, skills_run.
+dotfiles_base_sha, dotfiles_dirty, session_id, attribution_tag, skills_run.
 
-Attribution stamps (server-side):
-    dotfiles_sha   — HEAD of the dotfiles repo (null if git cannot be read)
-    dotfiles_dirty — true when the dotfiles tree has uncommitted changes (null if git cannot be read)
+Attribution stamps (server-side). When HEAD, the commit shared with main or the tree status
+cannot be read, the script exits 1 with an error naming the repo and appends nothing.
+    dotfiles_sha   — HEAD of the dotfiles repo
+    dotfiles_base_sha — latest commit shared with main: merge-base of HEAD and origin/main,
+                     or of HEAD and main when there is no origin/main
+    dotfiles_dirty — true when the dotfiles tree has uncommitted changes
     session_id     — transcript file name stem when --transcript-path is given, else first
                       UUID found in evidence[].ref (null if none)
     skills_run     — only with --transcript-path: skill names invoked in that session, in first-use
@@ -32,7 +35,8 @@ Attribution stamps (server-side):
 
 Required caller fields (see learning-schema.json for full contract):
     type, reported_by, improves_type, cause, problem, why_missed, lesson,
-    fix, evidence, confidence
+    fix, evidence, confidence, correction_kind (one of the schema's enum values;
+    required here, not by the schema, so old rows stay valid)
     Plus: improves (nullable), cause_label (null unless cause=='other'),
     and optionally trace (attribution records) and status.
 
@@ -45,6 +49,13 @@ regression_of verification:
     unparsable downgrades the tag to {kind: new_defect, ref: null}. The learning keeps all its
     other fields. The judge returns only verdict, confidence and reason; this script applies
     the downgrade.
+
+Path form:
+    evidence[].ref and trace.seed/tasks never keep an absolute home-directory path. A path
+    under the dotfiles repo becomes repo-relative (docs/seeds/x.json); any other path under
+    the home directory becomes ~/<rest>. Relative paths, URLs and /tmp-style paths pass
+    through unchanged. Quotes and all other fields are stored verbatim. The rule lives in
+    scripts/shared/evidence_paths.py; rewrite-evidence-paths.py applies it to existing rows.
 
 Escape point:
     A caller-supplied escape_point {path, section} is checked by
@@ -86,7 +97,8 @@ LEARNINGS_DIR = pathlib.Path(_dest_override) if _dest_override else SCRIPT_DIR.p
 
 SERVER_FIELDS = {
     "schema_version", "id", "timestamp",
-    "dotfiles_sha", "dotfiles_dirty", "session_id", "attribution_tag", "skills_run",
+    "dotfiles_sha", "dotfiles_base_sha", "dotfiles_dirty",
+    "session_id", "attribution_tag", "skills_run",
 }
 
 _UUID_RE = re.compile(
@@ -121,21 +133,52 @@ def _git_out(repo, *args):
     return res.stdout if res.returncode == 0 else None
 
 
+def _dirty_excludes(repo):
+    """Git pathspecs for files this tooling writes itself: the learnings file and the change records.
+
+    Without them every run past the first counts as a dirty tree. A path outside the repo
+    cannot show up in its status, so it is skipped.
+    """
+    root = pathlib.Path(repo).resolve()
+    out = []
+    for path in (LEARNINGS_DIR / "unified-learnings.jsonl", _changes_dir()):
+        try:
+            rel = pathlib.Path(path).resolve().relative_to(root)
+        except ValueError:
+            continue
+        out.append(f":(exclude){rel.as_posix()}")
+    return out
+
+
+def _main_ref(repo):
+    """origin/main when the repo has it, else the local main branch."""
+    remote = "refs/remotes/origin/main"
+    if _git_out(repo, "rev-parse", "--verify", "--quiet", remote) is not None:
+        return remote
+    return "refs/heads/main"
+
+
 def _dotfiles_stamp():
-    """Return (sha, dirty); each is None when git state cannot be read."""
+    """Return (sha, base_sha, dirty); exit 1 when any of them cannot be read.
+
+    base_sha is the latest commit HEAD shares with main. dirty ignores the learnings file
+    and the change records (see _dirty_excludes).
+    """
     repo = _dotfiles_dir()
     sha = _git_out(repo, "rev-parse", "HEAD")
-    status = _git_out(repo, "status", "--porcelain")
-    if sha is None or status is None:
+    base = _git_out(repo, "merge-base", "HEAD", _main_ref(repo))
+    excludes = _dirty_excludes(repo)
+    status = _git_out(repo, "status", "--porcelain", *(["--", ".", *excludes] if excludes else []))
+    unread = [name for name, out in (
+        ("HEAD", sha), ("the commit shared with main", base), ("the tree status", status),
+    ) if out is None]
+    if unread:
         print(
-            f"WARNING: could not read git state of {repo}; "
-            "dotfiles_sha/dotfiles_dirty may be null",
+            f"ERROR: could not read git state of {repo} ({', '.join(unread)}); nothing appended",
             file=sys.stderr,
         )
-    return (
-        sha.strip() if sha is not None else None,
-        bool(status.strip()) if status is not None else None,
-    )
+        sys.exit(1)
+    return sha.strip(), base.strip(), bool(status.strip())
 
 
 def _session_id(entry):
@@ -207,14 +250,47 @@ def _validate_escape_point(proposal):
     return result
 
 
+def _note_counts(before, added):
+    """Keep the status-counts state file beside the log current (shared/learning_counts.py). Never fails the write."""
+    try:
+        shared = str(SCRIPT_DIR.parent / "shared")
+        if shared not in sys.path:
+            sys.path.insert(0, shared)
+        import learning_counts
+        learning_counts.note_write(LEARNINGS_DIR, before, added=[added])
+    except Exception:  # noqa: BLE001 - derived data; the next reader rebuilds it
+        pass
+
+
+def _normalize_paths(entry):
+    """Store evidence[].ref and trace.seed/tasks in machine-independent form (see evidence_paths.py)."""
+    shared = str(SCRIPT_DIR.parent / "shared")
+    if shared not in sys.path:
+        sys.path.insert(0, shared)
+    from evidence_paths import normalize_row
+    normalize_row(entry)
+
+
+# Change records read in this run, keyed by folder; main() clears it so one run reads them once.
+_CHANGES_CACHE = {}
+
+
+def _load_changes(tagger):
+    """Change records under _changes_dir(), read once per run and shared by the tagger and the verifier."""
+    changes_dir = _changes_dir()
+    key = str(changes_dir)
+    if key not in _CHANGES_CACHE:
+        _CHANGES_CACHE[key] = tagger.load_changes(changes_dir)
+    return _CHANGES_CACHE[key]
+
+
 def _attribution_tag(entry):
     """Tag the entry via tag-attribution.py; None (with a warning) if tagging fails."""
     try:
         mod = _load_script("tag-attribution.py", "tag_attribution")
-        changes_dir = _changes_dir()
         return mod.tag_attribution(
             entry,
-            mod.load_changes(changes_dir),
+            _load_changes(mod),
             mod.load_applied(LEARNINGS_DIR / "unified-learnings.jsonl"),
         )
     except Exception as e:
@@ -322,9 +398,8 @@ def _verify_regression_tag(entry, tag):
     try:
         helper = _load_script("load-change-diff.py", "load_change_diff")
         tagger = _load_script("tag-attribution.py", "tag_attribution")
-        changes_dir = _changes_dir()
-        change = next((c for c in tagger.load_changes(changes_dir)
-                       if c.get("change_id") == tag["ref"]), None)
+        change = next((candidate for candidate in _load_changes(tagger)
+                       if candidate.get("change_id") == tag["ref"]), None)
         if change is None or not isinstance(ep, dict):
             raise ValueError("change record or escape_point not available")
         diff = helper.load_change_diff(change, ep.get("path"), ep.get("section"), _dotfiles_dir())
@@ -406,6 +481,26 @@ def _build_validator(schema):
     ))
 
 
+def _require_correction_kind(entry):
+    """Exit 1 unless the caller sent a correction_kind listed in the schema's enum.
+
+    Checked here rather than through the schema's 'required' so rows logged before the
+    field existed stay valid.
+    """
+    try:
+        allowed = json.loads(SCHEMA_PATH.read_text())["properties"]["correction_kind"]["enum"]
+    except Exception as e:
+        print(f"ERROR: could not load learning-schema.json: {e}", file=sys.stderr)
+        sys.exit(1)
+    if entry.get("correction_kind") not in allowed:
+        got = json.dumps(entry["correction_kind"]) if "correction_kind" in entry else "nothing"
+        print(
+            f"ERROR: correction_kind is required and must be one of: {', '.join(allowed)} (got {got})",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+
 def _transcript_arg(argv):
     """Value of --transcript-path (or --transcript-path=PATH) in argv, else None."""
     for i, a in enumerate(argv):
@@ -420,6 +515,7 @@ def _transcript_arg(argv):
 
 
 def main():
+    _CHANGES_CACHE.clear()
     transcript_path = _transcript_arg(sys.argv[1:])
     raw = sys.stdin.read().strip()
     if not raw:
@@ -446,11 +542,13 @@ def main():
         )
         sys.exit(1)
 
+    _require_correction_kind(entry)
+
     # Inject server-side fields
     entry["schema_version"] = "2"
     entry["id"] = str(uuid.uuid4())
     entry["timestamp"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    entry["dotfiles_sha"], entry["dotfiles_dirty"] = _dotfiles_stamp()
+    entry["dotfiles_sha"], entry["dotfiles_base_sha"], entry["dotfiles_dirty"] = _dotfiles_stamp()
     entry["session_id"] = _session_id(entry)
     if transcript_path:
         stem = pathlib.Path(transcript_path).stem
@@ -472,6 +570,8 @@ def main():
             del entry["escape_point"]
         else:
             entry["escape_point"] = validated
+
+    _normalize_paths(entry)
 
     tag = _attribution_tag(entry)
     if tag is not None and not isinstance(tag, dict):
@@ -515,9 +615,11 @@ def main():
         with open(out_path, "a", encoding="utf-8") as fh:
             fcntl.flock(fh, fcntl.LOCK_EX)
             try:
+                before_stat = os.fstat(fh.fileno())
                 fh.write(line)
                 fh.flush()
                 os.fsync(fh.fileno())
+                _note_counts([before_stat.st_size, before_stat.st_mtime_ns], entry)
             finally:
                 fcntl.flock(fh, fcntl.LOCK_UN)
     except OSError as e:

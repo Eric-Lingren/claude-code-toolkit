@@ -5,6 +5,9 @@ Reads a draft v2 attribution record (JSON) on stdin, or from --record-file,
 and checks every evidence entry's quote against the file at its ref. The quote
 is read straight from the record, so the caller never re-types it.
 
+Refs: ~ expands to the home directory; a relative ref is read from the cwd, then from
+the dotfiles root (see resolve_ref in scripts/shared/evidence_paths.py).
+
 Matching: whitespace runs collapsed on both sides, then exact substring.
 
 Usage:
@@ -26,12 +29,15 @@ import os
 import re
 import sys
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "shared"))
+from evidence_paths import resolve_ref  # noqa: E402
+
 norm = lambda s: re.sub(r"\s+", " ", s).strip()
 low = lambda ws: {w.lower() for w in ws}
 
 
 def check(entry):
-    ref = os.path.expanduser(str(entry.get("ref", "")))
+    ref = resolve_ref(str(entry.get("ref", "")))
     out = {"source": entry.get("source"), "ref": entry.get("ref")}
     if not os.path.isfile(ref):
         return {**out, "status": "MISSING"}

@@ -45,7 +45,8 @@ cat > "$FAKE_BIN/claude" <<'FAKE'
 } > "$FAKE_CLAUDE_REC"
 FAKE
 
-# Fake cmux: records every call. FAKE_CMUX_MODE=ok|fail
+# Fake cmux: records every call. FAKE_CMUX_MODE=ok|fail. FAKE_CMUX_SPLIT=fail makes
+# every new-split fail (workspace/surface calls still work).
 cat > "$FAKE_BIN/cmux" <<'FAKE'
 #!/usr/bin/env bash
 echo "$*" >> "$FAKE_CMUX_LOG"
@@ -53,6 +54,10 @@ echo "$*" >> "$FAKE_CMUX_LOG"
 case "$1" in
   list-workspaces) printf '  workspace:1  Main\n* workspace:7  Reviews\n' ;;
   new-workspace) echo "OK workspace:9" ;;
+  list-pane-surfaces) printf '* surface:10  Claude  [selected]\n' ;;
+  new-split)
+    [ "${FAKE_CMUX_SPLIT:-ok}" = "fail" ] && exit 1
+    case "$2" in right) echo "OK surface:11 workspace:9" ;; down) echo "OK surface:12 workspace:9" ;; esac ;;
 esac
 exit 0
 FAKE
@@ -63,7 +68,7 @@ new_env() { # fresh state dir with two ready reviews (PR 22 requested first? no:
   rm -rf "$REVIEW_WATCHER_HOME"; mkdir -p "$REVIEW_WATCHER_HOME"
   export REVIEW_WATCHER_CLAUDE_BIN="$FAKE_BIN/claude"
   export REVIEW_WATCHER_GH="$FAKE_BIN/gh"
-  export REVIEW_WATCHER_CMUX="$FAKE_BIN/cmux"
+  export REVIEW_WATCHER_CMUX="$FAKE_BIN/cmux" REVIEW_WATCHER_SPLIT_SLEEP=0
   export FAKE_GH_LOG="$TMP/gh-$1.log" FAKE_CLAUDE_REC="$TMP/claude-$1.rec" FAKE_CMUX_LOG="$TMP/cmux-$1.log"
   : > "$FAKE_GH_LOG"; : > "$FAKE_CMUX_LOG"
   unset CMUX_WORKSPACE_ID
@@ -186,6 +191,7 @@ assert_contains "$log" "env -u REVIEW_WORKER" "sent command unsets REVIEW_WORKER
 assert_contains "$log" "rename-workspace --workspace workspace:9 Review r#11" "workspace named after the PR"
 assert_contains "$log" "select-workspace --workspace workspace:9" "new workspace focused"
 assert_not_contains "$log" "new-surface" "no tab added to the watcher workspace"
+assert_contains "$log" "--command python3 $SCRIPTS_DIR/review-watcher/report-pr.py 11 https://github.com/o/r/pull/11 &!; cd $TMP/wt-a" "detached: sidebar PR link reported before resume"
 assert_contains "$out" "Opened o/r#11 in its own workspace" "reports where it opened"
 assert_contains "$(python3 "$SCRIPTS_DIR/review-watcher/reviews.py" show)" "o/r#22" "other review still listed"
 assert_not_contains "$(python3 "$SCRIPTS_DIR/review-watcher/reviews.py" show)" "o/r#11" "opened review approved"
@@ -196,6 +202,53 @@ new_env cmuxfail
 seed_two
 FAKE_CMUX_MODE=fail CMUX_WORKSPACE_ID=ws-1 bash "$SCRIPT" 1 >/dev/null 2>&1
 assert_contains "$(cat "$FAKE_CLAUDE_REC" 2>/dev/null)" "[sess-old]" "fell back to direct resume"
+
+echo "== detached worktree: builds Claude | client / shell splits itself =="
+new_env split
+seed_two
+out=$(CMUX_WORKSPACE_ID=ws-1 bash "$SCRIPT" open 11 2>&1); rc=$?
+assert_eq "$rc" "0" "detached split open exits 0"
+log=$(cat "$FAKE_CMUX_LOG")
+assert_contains "$log" "list-pane-surfaces --workspace workspace:9" "Claude pane looked up in the new workspace"
+assert_contains "$log" "new-split right --surface surface:10 --workspace workspace:9" "right split from the Claude surface"
+assert_contains "$log" "new-split down --surface surface:11 --workspace workspace:9" "down split from the new top-right surface"
+assert_contains "$log" "rename-tab --surface surface:11 client" "top-right tab named client"
+assert_contains "$log" "send --surface surface:11 cd $TMP/wt-a" "client pane cds to the worktree root when no clients/web"
+assert_contains "$log" "send --surface surface:12 cd $TMP/wt-a" "bottom pane cds to the run worktree"
+assert_contains "$log" "send-key --surface surface:12 Return" "bottom cd is submitted"
+order=$(grep -E '^(new-workspace|new-split)' "$FAKE_CMUX_LOG" | awk '{printf "%s,", ($1=="new-split" ? $1" "$2 : $1)}')
+assert_eq "$order" "new-workspace,new-split right,new-split down," "new-workspace, then right split, then down split"
+assert_not_contains "$log" "--workspace ws-1" "focused workspace ids never used"
+assert_contains "$log" "rename-workspace --workspace workspace:9 Review r#11" "detached workspace named after the PR"
+assert_not_contains "$log" "🌿" "no wt label on any call"
+assert_not_contains "$log" "--command wt " "detached worktree: still no wt"
+assert_contains "$out" "Opened o/r#11 in its own workspace (Review r#11)" "detached open reports the workspace name"
+
+echo "== detached worktree: client pane uses clients/web when it exists =="
+new_env splitweb
+seed_two
+mkdir -p "$TMP/wt-a/clients/web"
+CMUX_WORKSPACE_ID=ws-1 bash "$SCRIPT" open 11 >/dev/null 2>&1
+log=$(cat "$FAKE_CMUX_LOG")
+assert_contains "$log" "send --surface surface:11 cd $TMP/wt-a/clients/web" "client pane cds to clients/web"
+assert_contains "$log" "send --surface surface:12 cd $TMP/wt-a" "bottom pane still cds to the worktree root"
+assert_not_contains "$(grep 'send --surface surface:12' "$FAKE_CMUX_LOG")" "clients/web" "bottom pane is not in clients/web"
+rmdir "$TMP/wt-a/clients/web" "$TMP/wt-a/clients"
+
+echo "== detached worktree: failed splits never block the review =="
+new_env splitfail
+seed_two
+out=$(FAKE_CMUX_SPLIT=fail CMUX_WORKSPACE_ID=ws-1 bash "$SCRIPT" open 11 2>&1); rc=$?
+assert_eq "$rc" "0" "open exits 0 when every split fails"
+log=$(cat "$FAKE_CMUX_LOG")
+assert_eq "$(grep -c '^new-split right' "$FAKE_CMUX_LOG")" "3" "right split retried 3 times"
+assert_not_contains "$log" "new-split down" "no down split without a top-right pane"
+assert_contains "$log" "new-workspace --cwd $TMP/wt-a --command" "workspace still opened"
+assert_contains "$log" "sess-old" "Claude still resumed in the workspace"
+assert_contains "$log" "select-workspace --workspace workspace:9" "workspace still focused"
+assert_contains "$out" "Opened o/r#11 in its own workspace" "success still reported"
+assert_not_contains "$(python3 "$SCRIPTS_DIR/review-watcher/reviews.py" show)" "o/r#11" "approval still recorded"
+assert_eq "$([ -e "$FAKE_CLAUDE_REC" ] && echo launched || echo none)" "none" "no fallback to the current shell"
 
 echo "== resume asks Claude to print the findings =="
 new_env prompt
@@ -218,9 +271,11 @@ ev review_ready --repo o/r --pr 33 --request-id rid-wt --ts 2026-11-02T08:30:00-
 out=$(CMUX_WORKSPACE_ID=ws-1 bash "$SCRIPT" open 33 2>&1); rc=$?
 assert_eq "$rc" "0" "wt open exits 0"
 log=$(cat "$FAKE_CMUX_LOG")
-assert_contains "$log" "--command wt feat/z --no-sync; cd $TMP/wt-branch" "wt runs first, then resume in the worktree"
+assert_contains "$log" "report-pr.py 33 https://github.com/o/r/pull/33 &!; wt feat/z --no-sync; cd $TMP/wt-branch" "PR link reported, wt runs, then resume in the worktree"
 assert_contains "$log" "sess-wt" "resumes the review session"
 assert_contains "$out" "(wt feat/z)" "reports the wt branch"
+assert_not_contains "$log" "new-split" "branch mode: wt builds the splits, not reviews.sh"
+assert_not_contains "$log" "list-pane-surfaces" "branch mode: no pane lookup from reviews.sh"
 
 echo "== restore: an opened review goes back to the ready list =="
 new_env restore
@@ -236,6 +291,24 @@ assert_contains "$row" "$TMP/wt-a" "restored review keeps its worktree"
 out=$(bash "$SCRIPT" restore 22 2>&1); rc=$?
 assert_eq "$rc" "1" "restore of a not-opened review fails"
 assert_contains "$out" "no opened review for PR 22" "restore names the problem"
+
+echo "== dismiss: takes a review out of the queue =="
+new_env dismiss
+seed_two
+out=$(bash "$SCRIPT" dismiss 11 2>&1); rc=$?
+assert_eq "$rc" "0" "dismiss exits 0"
+assert_contains "$out" "Dismissed o/r#11. It is out of the queue." "dismiss reports"
+listing=$(python3 "$SCRIPTS_DIR/review-watcher/reviews.py" show)
+assert_not_contains "$listing" "o/r#11" "dismissed review left the list"
+assert_contains "$listing" "o/r#22" "other review stays"
+out=$(bash "$SCRIPT" dismiss 11 2>&1); rc=$?
+assert_eq "$rc" "1" "dismiss twice fails"
+assert_contains "$out" "no queued or ready review for PR 11" "dismiss names the problem"
+ev request_seen --repo o/r --pr 33 --request-id rid-run --ts 2026-11-02T11:00:00-08:00
+ev review_started --repo o/r --pr 33 --request-id rid-run --ts 2026-11-02T11:01:00-08:00
+out=$(bash "$SCRIPT" dismiss 33 2>&1); rc=$?
+assert_eq "$rc" "1" "dismiss of a running review fails"
+assert_contains "$out" "PR 33 is running" "dismiss refuses running"
 
 echo "== rerun: retires the ready review, queues a fresh one, kicks the watcher =="
 new_env rerun
@@ -289,7 +362,7 @@ for arg in help -h --help; do
   out=$(bash "$SCRIPT" "$arg" 2>&1); rc=$?
   assert_eq "$rc" "0" "$arg exits 0"
   assert_contains "$out" "running   Claude is reviewing it now" "$arg explains running"
-  assert_contains "$out" "review-open <PR>" "$arg lists review-open"
+  assert_contains "$out" "review-open <pr#>" "$arg lists review-open"
 done
 assert_eq "$([ -e "$FAKE_CLAUDE_REC" ] && echo launched || echo none)" "none" "help launches no session"
 

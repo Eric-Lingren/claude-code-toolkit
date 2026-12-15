@@ -1,0 +1,33 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "pr-revise-fact-record-schema",
+  "title": "PrReviseFactRecord",
+  "description": "Exact, model-free facts about each comment on a PR, produced by scripts/pr-revise-watcher/facts.py and consumed by the rules script. Tri-state facts are true, false or null; null means unknown or not applicable (never guessed).",
+  "type": "object",
+  "required": ["pr", "user_login", "facts"],
+  "additionalProperties": false,
+  "properties": {
+    "pr": { "type": "string", "description": "Org/Repo#N" },
+    "user_login": { "type": ["string", "null"], "description": "GitHub login of the user running the watcher." },
+    "facts": { "type": "array", "items": { "$ref": "#/definitions/fact" } }
+  },
+  "definitions": {
+    "fact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind", "author_login", "is_user", "is_bot", "bot_name", "on_changed_line", "touches_blocked_path", "blocked_path_kind", "path"],
+      "properties": {
+        "id": { "type": "string", "description": "Comment id from collect.py." },
+        "kind": { "enum": ["inline", "review", "conversation"], "description": "inline = line comment in a review thread; review = review body; conversation = PR-level comment." },
+        "author_login": { "type": ["string", "null"], "description": "From the GitHub author field only, never parsed from comment text." },
+        "is_user": { "type": ["boolean", "null"], "description": "author_login equals user_login; null when either is unknown." },
+        "is_bot": { "type": "boolean" },
+        "bot_name": { "enum": ["cursor-bugbot", "metronaut", "codecov", "other-bot", null] },
+        "path": { "type": ["string", "null"], "description": "File the comment is on (inline only)." },
+        "on_changed_line": { "type": ["boolean", "null"], "description": "Inline only: the commented line is among this PR's added/changed lines. null for non-inline or unknown line." },
+        "touches_blocked_path": { "type": ["boolean", "null"], "description": "Inline only: path is CI, auth, secrets or dependency files. null for non-inline." },
+        "blocked_path_kind": { "enum": ["ci", "auth", "secrets", "dependencies", null] }
+      }
+    }
+  }
+}

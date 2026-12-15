@@ -1,0 +1,32 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "pr-revise-fact-answer-schema",
+  "title": "PrReviseFactAnswer",
+  "description": "One narrow fact answer about one PR comment, for the pr-revise rules script. answer is true, false or unknown (unknown includes couldn't verify). A true or false answer must carry at least one quoted evidence item; unknown may carry none. Never more than 3 evidence items: a narrow answer, not a pile.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["fact", "answer", "evidence"],
+  "properties": {
+    "fact": { "type": "string", "enum": ["code_confirms_comment", "fits_scope", "pr_did_not_drop_or_defer", "small_no_design_choice"] },
+    "answer": { "enum": [true, false, "unknown"] },
+    "evidence": {
+      "type": "array",
+      "maxItems": 3,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["quote", "ref"],
+        "properties": {
+          "quote": { "type": "string", "minLength": 1, "maxLength": 500 },
+          "ref": { "type": "string", "minLength": 1, "description": "Where the quote came from: file#Lline, ticket, pr-description or comment." }
+        }
+      }
+    }
+  },
+  "if": { "properties": { "answer": { "enum": [true, false] } } },
+  "then": { "properties": { "evidence": { "minItems": 1 } } },
+  "examples": [
+    { "fact": "fits_scope", "answer": true, "evidence": [{ "quote": "Add retry to the sync job", "ref": "ticket" }] },
+    { "fact": "code_confirms_comment", "answer": "unknown", "evidence": [] }
+  ]
+}

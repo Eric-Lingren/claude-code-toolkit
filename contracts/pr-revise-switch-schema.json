@@ -1,0 +1,38 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "pr-revise-switch-schema",
+  "title": "PrReviseSwitch",
+  "description": "Per-repo switch file for the pr-revise watcher. Maps an Org/Repo to the on/paused state of each watcher piece. A repo or piece with no entry resolves to the default state ('on'). The set of pieces (definitions.repo_entry.properties) and the set of states (definitions.state.enum, default in definitions.state.default) are defined here and nowhere else; scripts/pr-revise-watcher/switch.py reads them from this file.",
+  "type": "object",
+  "propertyNames": {
+    "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+  },
+  "additionalProperties": { "$ref": "#/definitions/repo_entry" },
+  "definitions": {
+    "state": {
+      "type": "string",
+      "enum": ["on", "paused"],
+      "default": "on",
+      "description": "'on': the piece runs. 'paused': the piece is switched off. The safety monitor may only write 'paused'; only an explicit user command writes 'on'."
+    },
+    "repo_entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "auto_fix": {
+          "$ref": "#/definitions/state",
+          "description": "Applying confirmed fixes automatically."
+        },
+        "ignore_pile": {
+          "$ref": "#/definitions/state",
+          "description": "Collecting ignored feedback into the ignore pile."
+        }
+      }
+    }
+  },
+  "examples": [
+    {},
+    { "example-org/example-repo": { "auto_fix": "on", "ignore_pile": "paused" } },
+    { "acme/app": {} }
+  ]
+}

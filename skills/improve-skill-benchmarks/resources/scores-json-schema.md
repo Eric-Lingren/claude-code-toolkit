@@ -20,8 +20,9 @@ Append each run result to the `runs` array:
             {
               "scenario": "...",
               "assertion": "...",
-              "score": 75,
-              "judge_scores": [75, 75, 50],
+              "score": 100,
+              "judge_scores": [100, 100, 0],
+              "held_out": false,
               "reason": "null or failure reason"
             }
           ]
@@ -66,6 +67,24 @@ Append each run result to the `runs` array:
   ]
 }
 ```
+
+## Judge cells and held-out cells
+
+A judged cell is a pass/fail vote: each entry of `judge_scores` is 100 (pass) or 0 (fail), 3 per cell, and 2 of 3 decides `score` (100 or 0). `held_out` copies the scenario's `held_out` flag. Cells with `held_out: true` are written to scores.json for the human report only. They are never passed to the rewriter or the simulator, and their failure reasons never enter learnings.md. The iteration runner returns tuning-set `failure_reasons` only; held-out failures appear in `cell_scores` for scoring.
+
+learnings.md holds judge-derived fix notes from tuning cells. It goes to the rewriter only, never to the simulator or a judge. A fix counts only once it is edited into SKILL.md.
+
+## Scripted cells
+
+An assertion with a `check` field is scored by `scripts/eval_checks.py`, not the judge panel. Its cell has `judge_scores: []`, `score` 0 or 100, and three extra fields:
+
+| Field | Type | Notes |
+|---|---|---|
+| `scored_by` | string | `"check"`. Absent on judge-scored cells. |
+| `check_kind` | string | `regex`, `json_schema` or `command` |
+| `evidence` | string | What the script saw: the match, schema errors, or exit status with captured output. Always present. |
+
+`reason` holds the evidence for a failing scripted cell and is null for a passing one.
 
 ## Architecture block
 

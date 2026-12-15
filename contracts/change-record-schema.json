@@ -95,7 +95,7 @@
       "description": "Committer date of the merge commit, ISO 8601 with offset."
     },
     "ci_snapshot": {
-      "description": "Optional, informational, manual-lane records only. The CI per-test-file base-vs-head snapshot from the Test snapshot workflow's test-snapshot artifact for the merged PR's head sha. null when no artifact was available, gh failed or the machine was offline. Absent on seed and learnings lane records.",
+      "description": "Optional, informational, manual-lane records only. The CI per-test-file base-vs-head snapshot from the Test workflow's test-snapshot artifact for the merged PR's head sha. null when no artifact was available, gh failed or the machine was offline. Absent on seed and learnings lane records.",
       "oneOf": [
         { "type": "null" },
         {

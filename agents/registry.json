@@ -137,10 +137,10 @@
       "name": "export-tasks-github",
       "file": "agents/egress/github/export-tasks-github.md",
       "model": "haiku",
-      "description": "GitHub Issues write adapter. Creates a single GitHub issue from structured JSON input. Spawned by the export-tasks coordinator per gh-issues item and by the capture skill. Accepts optional comma-separated labels (default triage). Returns the created issue URL as the sole response line.",
+      "description": "GitHub Issues write adapter. Creates a single GitHub issue from structured JSON input. Spawned by the export-tasks coordinator per gh-issues item and by the capture-idea skill. Accepts optional comma-separated labels (default triage). Returns the created issue URL as the sole response line.",
       "consumers": [
         "export-tasks",
-        "capture"
+        "capture-idea"
       ]
     },
     {
@@ -194,10 +194,10 @@
       ]
     },
     {
-      "name": "capture-idea",
-      "file": "agents/learning/capture-idea.md",
+      "name": "idea-scan",
+      "file": "agents/idea/idea-scan.md",
       "model": "sonnet",
-      "description": "Background idea-capture agent. Finds ideas and fixes mentioned in passing in a finished session, dedupes against filed and pending captures, and queues survivors in capture-pending via pending.sh. Never files. Corporate-source candidates are sealed. Spawned by the learning-capture tail block and the SessionEnd hook.",
+      "description": "Background idea-scan agent. Finds ideas mentioned in passing in a finished session, dedupes against filed and pending ideas, and queues survivors in idea-pending via pending.sh. Never files. Corporate-source candidates are sealed. Runs only on explicit user request.",
       "consumers": []
     },
     {
@@ -232,7 +232,8 @@
       "description": "Attribution tracing agent. Receives a confirmed issue description and fix, walks the provenance chain backward to find the earliest escape point, classifies the cause, and drafts a v2 attribution learning record. Passes the draft to the artifact-grounding-judge for verification before writing. Spawned by skills (debug, pr-code-review) after confirming a root cause.",
       "consumers": [
         "debug",
-        "pr-code-review"
+        "pr-code-review",
+        "pr-revise"
       ]
     },
     {
@@ -328,12 +329,21 @@
       ]
     },
     {
-      "name": "learnings-clusterer",
-      "file": "agents/learning/learnings-clusterer.md",
+      "name": "slice-scorer",
+      "file": "agents/slice-scorer.md",
       "model": "sonnet",
-      "description": "Names the root cause and fix for each cluster of one target's learnings, in the cluster-contract.json shape. Never writes escape_point. Spawned by cluster_target.py in the learnings lane.",
+      "description": "Scores one slice spec for complexity and returns JSON with complexity, explanation and review_flags. Contract in contracts/slice-score-schema.json.",
       "consumers": [
-        "improve-skill-learnings"
+        "slices"
+      ]
+    },
+    {
+      "name": "slices-ticket-linear",
+      "file": "agents/egress/linear/slices-ticket-linear.md",
+      "model": "haiku",
+      "description": "Linear adapter for the slices skill. Takes one slice-ticket request, builds save_issue arguments through linear_payload.py, and returns a slice-ticket result JSON.",
+      "consumers": [
+        "slices"
       ]
     },
     {
@@ -352,6 +362,49 @@
       "description": ">",
       "consumers": [
         "investigator"
+      ]
+    },
+    {
+      "name": "pr-revise-scope",
+      "file": "agents/pr-revise/pr-revise-scope.md",
+      "model": "sonnet",
+      "description": "Scope agent for the pr-revise watcher. Answers fits_scope, pr_did_not_drop_or_defer and small_no_design_choice for one PR comment as true/false/unknown with quoted evidence. Returns JSON only.",
+      "consumers": [
+        "pr-revise"
+      ]
+    },
+    {
+      "name": "pr-revise-adversary",
+      "file": "agents/pr-revise/pr-revise-adversary.md",
+      "model": "sonnet",
+      "description": "Adversary for the pr-revise watcher. Tries to refute a PR comment's true/false fact answers with verbatim quotes from the evidence pack. Returns JSON refutations only; persona-judge rules on them.",
+      "consumers": [
+        "pr-revise"
+      ]
+    },
+    {
+      "name": "reply-drafter",
+      "file": "agents/pr-revise/reply-drafter.md",
+      "model": "sonnet",
+      "description": "Drafts one PR reply per review comment in the supplied voice profile, covering every pile, pushback drafts for disputed comments, and follow-up-ticket offers for out-of-scope suggestions. Omits the reviewer handle. Spawned headless by pr-revise-watcher/reply_drafts.py.",
+      "consumers": []
+    },
+    {
+      "name": "learnings-split-checker",
+      "file": "agents/learning/learnings-split-checker.md",
+      "model": "opus",
+      "description": "Rules on a proposed requirement split of one learning: lumped asks, and a lesson with no concrete ask. Spawned by requirement_split.py in the learnings lane.",
+      "consumers": [
+        "improve-skill-learnings"
+      ]
+    },
+    {
+      "name": "learnings-mistake-checker",
+      "file": "agents/learning/learnings-mistake-checker.md",
+      "model": "opus",
+      "description": "Independent checker for one mistake group of a skill's learnings: rejects any group that merges two different mistakes. Spawned by mistake_grouping.py in the learnings lane.",
+      "consumers": [
+        "improve-skill-learnings"
       ]
     }
   ]

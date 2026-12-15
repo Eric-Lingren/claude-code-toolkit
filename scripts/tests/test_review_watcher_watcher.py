@@ -137,6 +137,17 @@ class Rig:
             return []
         return [json.loads(l) for l in path.read_text().splitlines() if l.strip()]
 
+    def tick_until_started(self, timeout=20):
+        """Started lines of the first tick that starts a run. A worker logs ready just before it
+        exits and its slot frees only then, so a tick in that gap correctly starts nothing."""
+        end = time.time() + timeout
+        while True:
+            p = self.tick("--once")
+            started = [l for l in p.stdout.splitlines() if l.startswith("started")]
+            if started or time.time() >= end:
+                return started
+            time.sleep(0.2)
+
     def wait_state(self, rid, state, timeout=20):
         end = time.time() + timeout
         while time.time() < end:
@@ -217,6 +228,28 @@ assert manual_window.until() is None and not manual_window.is_open(t)
     assert p.returncode == 0, p.stderr
 
 
+def test_no_live_queue_view_mutes_the_tick_until_a_view_starts(rig):
+    # Closing the Review Queue pane kills its view: the tick polls nothing, starts
+    # nothing, alerts nothing. A live view (next cmux launch) lifts the mute.
+    rig.env.pop("WATCHER_SKIP_VIEW_GATE", None)
+    rig.load(pr_node(7, "2026-11-04T09:00:00Z"))
+    p = rig.tick("--once", "--dry-run")
+    assert p.returncode == 0 and p.stdout == ""
+    assert rig.gh_log.read_text() == ""
+    view = subprocess.Popen(["sleep", "30"])
+    try:
+        code = (f"import sys; sys.path.insert(0, {str(WATCHER_DIR)!r}); import config, view_restart;"
+                f" view_restart.write(config.VIEW_PID_FILE, {view.pid})")
+        subprocess.run([sys.executable, "-c", code], env=rig.env, check=True)
+        p = rig.tick("--once", "--dry-run")
+        assert f"would start {REPO}#7 RRE_7" in p.stdout
+    finally:
+        view.kill()
+        view.wait()
+    p = rig.tick("--once", "--dry-run")
+    assert p.stdout == ""  # view gone again: muted
+
+
 def test_inside_window_dry_run_lists_what_it_would_start(rig):
     rig.load(pr_node(7, "2026-11-04T09:00:00Z"))
     p = rig.tick("--once", "--dry-run")
@@ -250,8 +283,7 @@ def test_only_two_of_three_start_and_third_starts_when_one_finishes(rig):
 
     rig.release(1)
     rig.wait_state("RRE_1", "ready")
-    p = rig.tick("--once")
-    started = [l for l in p.stdout.splitlines() if l.startswith("started")]
+    started = rig.tick_until_started()
     assert len(started) == 1 and "RRE_3" in started[0]
     rig.wait_state("RRE_3", "running")
 
@@ -330,6 +362,61 @@ def test_run_past_timeout_is_killed_and_logged_failed(rig):
     assert not (rig.home / "runs" / "RRE_8" / "wt").exists()
 
 
+# --- supervision runs on every tick, all day ----------------------------------
+
+LATE = "2026-11-04T19:00:00-08:00"  # Wednesday, after the 18:00 window end
+
+
+def test_out_of_window_tick_kills_run_past_its_limit(rig):
+    rig.load(pr_node(8, "2026-11-04T09:00:00Z"))
+    rig.publish_pr(8)
+    rig.env["REVIEW_WATCHER_TIMEOUT_SECONDS"] = "1"
+    rig.tick("--once")
+    rig.wait_state("RRE_8", "running")
+    pid = json.loads((rig.home / "runs" / "RRE_8" / "run.json").read_text())["pid"]
+    time.sleep(1.5)
+    p = rig.tick("--once", now=LATE)
+    assert p.returncode == 0, p.stderr
+    st = rig.states()["RRE_8"]
+    assert st["state"] == "failed" and st["failed_reason"] == "timeout"
+    time.sleep(0.3)
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
+
+
+def test_out_of_window_tick_fails_a_dead_worker(rig):
+    rig.load(pr_node(9, "2026-11-04T09:00:00Z"))
+    rig.publish_pr(9)
+    rig.tick("--once")
+    rig.wait_state("RRE_9", "running")
+    pid = json.loads((rig.home / "runs" / "RRE_9" / "run.json").read_text())["pid"]
+    os.killpg(pid, signal.SIGKILL)
+    time.sleep(0.5)
+    p = rig.tick("--once", now=LATE)
+    assert p.returncode == 0, p.stderr
+    st = rig.states()["RRE_9"]
+    assert st["state"] == "failed"
+    assert st["failed_reason"] == "worker exited without a result"
+
+
+def test_out_of_window_tick_starts_no_new_work_and_does_not_poll(rig):
+    rig.load(pr_node(7, "2026-11-04T09:00:00Z"))
+    rig.publish_pr(7)
+    rig.append("request_seen", 7, "RRE_7", ts="2026-11-04T09:00:00Z")
+    before = rig.events()
+    p = rig.tick("--once", now=LATE)
+    assert p.returncode == 0, p.stderr
+    assert "started" not in p.stdout
+    assert rig.events() == before
+    assert not (rig.home / "runs" / "RRE_7").exists()
+    assert rig.gh_log.read_text() == ""
+
+
+def test_supervision_path_never_invokes_claude():
+    core = (WATCHER_DIR.parent / "watcher-core" / "run_supervision.py").read_text().lower()
+    assert "subprocess" not in core and "anthropic" not in core and "claude -p" not in core
+
+
 # --- posted reconcile --------------------------------------------------------
 
 
@@ -357,6 +444,34 @@ def test_review_before_request_or_by_someone_else_does_not_post(rig):
     assert rig.states()["RRE_10"]["state"] == "ready"
 
 
+@pytest.mark.parametrize("pr_state", ["MERGED", "CLOSED"])
+def test_merged_or_closed_pr_is_dismissed(rig, pr_state):
+    rig.append("request_seen", 9, "RRE_9", ts="2026-11-04T09:00:00+00:00")
+    rig.append("review_ready", 9, "RRE_9", ts="2026-11-04T09:20:00+00:00")
+    (rig.reviews / "9.json").write_text(json.dumps({"state": pr_state, "reviews": []}))
+    p = rig.tick("--once")
+    assert p.returncode == 0, p.stderr
+    assert rig.states()["RRE_9"]["state"] == "dismissed"
+    assert rig.events()[-1]["data"] == {"reason": pr_state.lower()}
+
+
+def test_queued_request_for_merged_pr_is_dismissed_not_started(rig):
+    rig.append("request_seen", 9, "RRE_9", ts="2026-11-04T09:00:00+00:00")
+    (rig.reviews / "9.json").write_text(json.dumps({"state": "MERGED", "reviews": []}))
+    p = rig.tick("--once")
+    assert p.returncode == 0, p.stderr
+    assert rig.states()["RRE_9"]["state"] == "dismissed"
+    assert "review_started" not in [e["type"] for e in rig.events()]
+
+
+def test_open_pr_stays_in_queue(rig):
+    rig.append("request_seen", 9, "RRE_9", ts="2026-11-04T09:00:00+00:00")
+    rig.append("review_ready", 9, "RRE_9", ts="2026-11-04T09:20:00+00:00")
+    (rig.reviews / "9.json").write_text(json.dumps({"state": "OPEN", "reviews": []}))
+    rig.tick("--once")
+    assert rig.states()["RRE_9"]["state"] == "ready"
+
+
 def test_reconcile_dry_run_changes_nothing(rig):
     rig.append("request_seen", 9, "RRE_9", ts="2026-11-04T09:00:00+00:00")
     rig.append("review_ready", 9, "RRE_9", ts="2026-11-04T09:20:00+00:00")
@@ -371,11 +486,8 @@ def test_reconcile_dry_run_changes_nothing(rig):
 
 
 def test_request_id_is_sanitized_for_paths():
-    sys.path.insert(0, str(WATCHER_DIR))
-    try:
-        import watcher
-    finally:
-        sys.path.pop(0)
+    from review_watcher_modules import load_review_watcher_modules
+    (watcher,) = load_review_watcher_modules("watcher")
     assert watcher.safe_id("RRE_kwDO/../x y") == "RRE_kwDO_.._x_y"
     assert "/" not in watcher.safe_id("a/b\\c") and not watcher.safe_id("../../etc").startswith(".")
 

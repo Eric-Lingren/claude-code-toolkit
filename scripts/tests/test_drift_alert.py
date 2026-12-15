@@ -112,9 +112,9 @@ def test_drop_in_rate_does_not_alert(mod):
 
 
 def test_skill_below_ten_runs_never_alarms(mod):
-    # 9 runs in W45, W44 has 100 but the window only widens when runs < 10 --
-    # here it widens to 2 weeks (109 runs) so make it truly short instead.
+    # 8 runs total across the widened 4-week window is under MIN_RUNS, so no alarm.
     runs = {"tdd": {"2026-W45": 2, "2026-W44": 2, "2026-W43": 2, "2026-W42": 2}}
+    assert sum(runs["tdd"].values()) < mod.CR.MIN_RUNS
     learnings = [learning(W45_DAY, "tdd", lid=f"n{i}") for i in range(4)]
     assert detect(mod, learnings, runs, []) == []
 
@@ -257,6 +257,60 @@ def test_verified_regression_alerts_even_when_rate_flat(mod):
     assert a["suspects"][1]["url"].endswith("/pull/88")
 
 
+def test_learnings_tagged_to_same_change_share_one_alert(mod):
+    runs = {"tdd": {"2026-W45": 10, "2026-W44": 10}}
+    tag = {"kind": "regression_of", "ref": "chg-bad"}
+    learnings = [learning(W45_DAY, "tdd", lid=f"n{index}", tag=tag) for index in range(3)]
+    changes = [change("chg-bad", "2026-10-30T12:00:00Z", ["skill:tdd"], pr=88)]
+    alerts = [alert for alert in detect(mod, learnings, runs, changes)
+              if alert["kind"] == "verified_regression"]
+    assert len(alerts) == 1
+    alert = alerts[0]
+    assert alert["learning_ids"] == ["n0", "n1", "n2"]
+    assert [suspect["change_id"] for suspect in alert["suspects"]] == ["chg-bad"]
+    assert "learnings n0, n1, n2 are tagged regression_of chg-bad" in alert["text"]
+
+
+def test_tagged_learning_without_id_alerts_as_unknown(mod):
+    runs = {"tdd": {"2026-W45": 3}}
+    tag = {"kind": "regression_of", "ref": "chg-bad"}
+    row = learning(W45_DAY, "tdd", tag=tag)
+    del row["id"]
+    alerts = detect(mod, [row], runs, [])
+    assert [alert["kind"] for alert in alerts] == ["verified_regression"]
+    alert = alerts[0]
+    assert alert["learning_ids"] == ["unknown"]
+    assert alert["learning_id"] == "unknown"
+    assert "VERIFIED REGRESSION: tdd learning unknown is tagged regression_of chg-bad" \
+        in alert["text"]
+
+
+def test_learnings_tagged_to_different_changes_or_skills_stay_separate(mod):
+    runs = {"tdd": {"2026-W45": 10, "2026-W44": 10},
+            "debug": {"2026-W45": 10, "2026-W44": 10}}
+    learnings = [
+        learning(W45_DAY, "tdd", lid="a", tag={"kind": "regression_of", "ref": "chg-1"}),
+        learning(W45_DAY, "tdd", lid="b", tag={"kind": "regression_of", "ref": "chg-2"}),
+        learning(W45_DAY, "debug", lid="c", tag={"kind": "regression_of", "ref": "chg-1"}),
+    ]
+    alerts = [alert for alert in detect(mod, learnings, runs, [])
+              if alert["kind"] == "verified_regression"]
+    assert [(alert["skill"], alert["ref"], alert["learning_ids"]) for alert in alerts] == [
+        ("tdd", "chg-1", ["a"]), ("tdd", "chg-2", ["b"]), ("debug", "chg-1", ["c"])]
+
+
+def test_notify_timeout_is_a_named_constant(mod, monkeypatch):
+    seen = {}
+
+    def fake_run(cmd, **kwargs):
+        seen.update(kwargs)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(mod.subprocess, "run", fake_run)
+    mod.deliver([{"text": "DRIFT ALERT: tdd"}], "notify")
+    assert seen["timeout"] == mod.NOTIFY_TIMEOUT_SECONDS
+
+
 def test_tagged_change_listed_even_if_not_touching_skill_unit(mod):
     runs = {"tdd": {"2026-W45": 10}}
     tag = {"kind": "regression_of", "ref": "chg-bad"}
@@ -264,6 +318,47 @@ def test_tagged_change_listed_even_if_not_touching_skill_unit(mod):
     changes = [change("chg-bad", "2026-10-30T12:00:00Z", ["script:y.py"], pr=5)]
     a = detect(mod, learnings, runs, changes)[0]
     assert [s["change_id"] for s in a["suspects"]] == ["chg-bad"]
+
+
+def test_characterization_suspect_requires_matching_name(mod):
+    runs = {"tdd": {"2026-W45": 10}}
+    tag = {"kind": "regression_of", "ref": "chg-x"}
+    learnings = [learning(W45_DAY, "tdd", tag=tag)]
+    changes = [change("chg-x", "2026-11-01T12:00:00Z", ["skill:tdd"], pr=1),
+               change("chg-other", "2026-11-02T12:00:00Z", ["skill:other"], pr=2)]
+    alert = detect(mod, learnings, runs, changes)[0]
+    assert [suspect["change_id"] for suspect in alert["suspects"]] == ["chg-x"]
+
+
+def test_agent_change_is_not_a_suspect_for_same_named_skill(mod):
+    runs = {"tdd": {"2026-W45": 10}}
+    tag = {"kind": "regression_of", "ref": "chg-x"}
+    learnings = [learning(W45_DAY, "tdd", tag=tag)]
+    changes = [change("chg-x", "2026-11-01T12:00:00Z", ["skill:tdd"], pr=1),
+               change("chg-agent", "2026-11-02T12:00:00Z", ["agent:tdd"], pr=2),
+               change("chg-script", "2026-11-02T13:00:00Z", ["script:tdd"], pr=3)]
+    alert = detect(mod, learnings, runs, changes)[0]
+    assert [suspect["change_id"] for suspect in alert["suspects"]] == ["chg-x"]
+
+
+def test_drift_alert_suspects_are_skill_units_only(mod):
+    runs = {"tdd": {"2026-W45": 10, "2026-W44": 10}}
+    learnings = [learning(W45_DAY, "tdd", lid=f"n{index}") for index in range(3)]
+    changes = [change("chg-skill", "2026-11-01T12:00:00Z", ["skill:tdd"], pr=1),
+               change("chg-agent", "2026-11-02T12:00:00Z", ["agent:tdd"], pr=2)]
+    alert = detect(mod, learnings, runs, changes)[0]
+    assert alert["kind"] == "drift"
+    assert [suspect["change_id"] for suspect in alert["suspects"]] == ["chg-skill"]
+
+
+def test_agent_learning_regression_lists_agent_unit_suspects(mod):
+    runs = {"tdd": {"2026-W45": 10}}
+    tag = {"kind": "regression_of", "ref": "chg-x"}
+    learnings = [learning(W45_DAY, "tdd", tag=tag, improves_type="agent")]
+    changes = [change("chg-x", "2026-11-01T12:00:00Z", ["agent:tdd"], pr=1),
+               change("chg-skill", "2026-11-02T12:00:00Z", ["skill:tdd"], pr=2)]
+    alert = detect(mod, learnings, runs, changes)[0]
+    assert [suspect["change_id"] for suspect in alert["suspects"]] == ["chg-x"]
 
 
 def test_ungrounded_downgraded_tag_does_not_alert(mod):

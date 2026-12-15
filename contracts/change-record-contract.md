@@ -19,10 +19,11 @@ Schema: [change-record-schema.json](change-record-schema.json).
 - **lane:** `manual` unless the merge carries a lane trailer (`Seed-Id` gives seed, `Learning-Ids` gives learnings).
 
 - **ci_snapshot:** optional and informational, manual-lane records only. The writer looks up the Test
-  snapshot workflow run for the PR's head sha (`gh run list --commit`) and downloads its
+  workflow run for the PR's head sha (`gh run list --commit`) and downloads its
   `test-snapshot` artifact (`gh run download`), attaching `base.json`, `head.json` and `diff.json` plus
   `run_id` and `head_sha`. For a squash commit the head sha comes from `gh pr view`. No artifact, gh
-  failing or missing, or being offline gives `ci_snapshot: null` and the record is still written;
+  failing or missing, being offline, or a base commit with no stored Test baseline results gives
+  `ci_snapshot: null` and the record is still written;
   seed and learnings records omit the field. It never blocks anything. A null is final: records are
   never rewritten, so a later run does not fill it in. Nothing reads this field yet. Revisit this
   when something does.

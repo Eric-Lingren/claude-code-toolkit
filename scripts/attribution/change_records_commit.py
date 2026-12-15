@@ -63,8 +63,8 @@ def commit_change_records(repo, out_dir, change_ids):
     add = _git(repo, "add", "--", *files)
     if add.returncode != 0:
         raise RuntimeError(f"git add failed: {add.stderr.strip()}")
-    n = len(files)
-    subject = f"Add {n} change record{'' if n == 1 else 's'}"
+    file_count = len(files)
+    subject = f"Add {file_count} change record{'' if file_count == 1 else 's'}"
     body = "\n".join(f"- {Path(f).stem}" for f in files)
     # Trailing paths make this a --only commit: other staged changes stay out of it.
     # --no-verify: the commit only adds generated JSON; a pre-commit hook that git-adds other

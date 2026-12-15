@@ -14,6 +14,8 @@ SCRIPT="${CC_USAGE_BENCHMARK:-$HOME/.dotfiles/claude-code-shared/scripts/usage/c
 CHANGE_RECORDS="${CC_CHANGE_RECORDS_WRITER:-$HOME/.dotfiles/claude-code-shared/scripts/attribution/commit-change-records.sh}"
 # Drift / verified-regression detector. Alert-only (no git writes, no PRs); delivers via notify.sh.
 DRIFT_ALERT="${CC_DRIFT_ALERT:-$HOME/.dotfiles/claude-code-shared/scripts/usage/drift-alert.py}"
+# Per-skill correction-rate series around each applied fix (applied_at rows only).
+CORRECTION_RATE="${CC_CORRECTION_RATE:-$HOME/.dotfiles/claude-code-shared/scripts/usage/correction-rate.py}"
 OUTDIR="${CC_USAGE_REPORT_DIR:-$HOME/.dotfiles/claude-code-shared/usage-reports}"
 mkdir -p "$OUTDIR"
 
@@ -85,6 +87,11 @@ printf '%s\n' "$DIGEST_TEXT" > "$DIGEST"
   echo "SKILL OUTPUT TOKENS"
   echo "================================================================"
   "$PY" "$SCRIPT" --tokens || echo "(token trend failed; continuing)"
+  echo
+  echo "================================================================"
+  echo "CORRECTION RATE AROUND APPLIED FIXES"
+  echo "================================================================"
+  "$PY" "$CORRECTION_RATE" --fix-trends || echo "(fix trend failed; continuing)"
 } > "$OUT" 2>&1
 
 echo "wrote $OUT"

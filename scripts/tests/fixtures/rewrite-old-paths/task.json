@@ -1,0 +1,604 @@
+{
+  "schema_version": "2",
+  "producer": "to-tasks",
+  "source": {
+    "type": "seed",
+    "ref": "20261103-0219-phase-1-attribution-spine.json"
+  },
+  "generated_at": "2026-11-03T23:10:20Z",
+  "branching": {
+    "strategy": "single",
+    "branch": "feat/phase-1-attribution-spine"
+  },
+  "tasks": [
+    {
+      "id": "T-0134",
+      "title": "Stamp every new learning with dotfiles_sha, dotfiles_dirty and session_id",
+      "type": "AFK",
+      "description": "log-learning.py sets three new fields itself, server-side, next to id, timestamp and schema_version: dotfiles_sha from git -C ~/.dotfiles rev-parse HEAD, dotfiles_dirty (bool, true when the working tree has uncommitted changes), and session_id parsed from the transcript UUID in evidence[].ref (null when no ref contains a UUID). Callers that supply any of these fields are rejected the same way the existing server-field check rejects them (log-learning.py lines ~104-117). contracts/learning-schema.json (additionalProperties false) gains optional properties for dotfiles_sha, dotfiles_dirty, session_id and escape_point ({path, section}, section nullable) so later tasks can write them; the existing 559 rows stay valid. log-learning.py is a protected path, so this lands through the human grill and PR path. Tests in scripts/tests/test_log_learning.py are written first (red), then the implementation.",
+      "acceptance_criteria": [
+        "Test: a logged learning carries dotfiles_sha equal to the repo HEAD, a boolean dotfiles_dirty, and session_id parsed from a UUID inside evidence[].ref",
+        "Test: dotfiles_dirty is true when the tree has an uncommitted change and false when clean (temp git repo fixture)",
+        "Test: session_id is null when no evidence ref contains a UUID",
+        "Test: caller-supplied dotfiles_sha, dotfiles_dirty or session_id is rejected with a non-zero exit and nothing is appended",
+        "Test: schema accepts an optional escape_point object and still validates all existing rows in unified-learnings.jsonl",
+        "run-all-tests.sh passes"
+      ],
+      "blocked_by": [],
+      "status": "done",
+      "branch": null,
+      "pr": "gh pr create --base main --head feat/phase-1-attribution-spine --title \"Phase 1 attribution spine\"",
+      "task_type": "code",
+      "summary": "log-learning.py stamps dotfiles_sha, dotfiles_dirty and session_id server-side and rejects caller-supplied values; learning-schema.json gains optional dotfiles_sha, dotfiles_dirty, session_id and escape_point.",
+      "files_touched": [
+        "claude-code-shared/scripts/learning/log-learning.py",
+        "claude-code-shared/contracts/learning-schema.json",
+        "claude-code-shared/scripts/tests/test_log_learning.py"
+      ],
+      "tests": {
+        "passed": 102,
+        "failed": 0
+      },
+      "commit": "f309461ea8f2cc39dc853aab22716357c5651d12",
+      "log_path": "docs/tasks/.logs/20261103-1510-phase-1-attribution-spine/T-0134.md"
+    },
+    {
+      "id": "T-0135",
+      "title": "Validate escape_point {path, section} deterministically and null the section on failure",
+      "type": "AFK",
+      "description": "A new script (claude-code-shared/scripts/learning/validate-escape-point.py) takes an escape_point proposal {path, section}, e.g. skills/debug/SKILL.md + '## Instrument', and checks that the path exists in the repo and that the heading exists in that file at the current sha. If the heading check fails, section is set to null and the learning still logs; if the path does not exist, the whole escape_point is dropped and the learning still logs. log-learning.py calls the validator on any caller-supplied escape_point before writing. A learning with a null section cannot later receive a regression_of tag; it falls back to time-window and correction-rate attribution. Tests are written first.",
+      "acceptance_criteria": [
+        "Test: valid path plus an existing heading passes unchanged",
+        "Test: existing path with a missing heading yields section null and the learning is still appended",
+        "Test: nonexistent path yields no escape_point and the learning is still appended",
+        "Test: heading match is exact on the heading text, ignoring the leading # marks, and works for nested headings",
+        "Test: log-learning.py with an escape_point proposal writes only the validated form",
+        "run-all-tests.sh passes"
+      ],
+      "blocked_by": [
+        "T-0134"
+      ],
+      "status": "done",
+      "branch": null,
+      "pr": "gh pr create --base main --head feat/phase-1-attribution-spine --title \"Phase 1 attribution spine\"",
+      "task_type": "code",
+      "summary": "validate-escape-point.py checks path and heading exist (missing heading nulls section, missing path drops escape_point); log-learning.py runs it on caller-supplied escape_point before writing.",
+      "files_touched": [
+        "claude-code-shared/scripts/learning/validate-escape-point.py",
+        "claude-code-shared/scripts/learning/log-learning.py",
+        "claude-code-shared/scripts/tests/test_validate_escape_point.py"
+      ],
+      "tests": {
+        "passed": 105,
+        "failed": 0
+      },
+      "commit": "6c07c0caa8d12fda59ae03c3fd18296ee74dbbb6",
+      "log_path": "docs/tasks/.logs/20261103-1510-phase-1-attribution-spine/T-0135.md"
+    },
+    {
+      "id": "T-0136",
+      "title": "capture-learning and attribution-tracer propose escape_point",
+      "type": "AFK",
+      "description": "The writing model proposes escape_point {path, section}. Update agents/learning/capture-learning.md and agents/learning/attribution-tracer.md so their output records include an optional escape_point proposal (attribution-tracer today picks the single earliest escape point at attribution-tracer.md:84-90 and emits only the improves slug; it now also emits the path and the nearest section heading it found in the provenance walk). The proposal flows through the draft record to log-learning.py, which validates it (T-0135). No standalone backfill of existing learnings; the Phase 2 clustering pass covers the backlog.",
+      "acceptance_criteria": [
+        "Test: attribution-tracer.md instructs emitting escape_point {path, section} alongside improves, with null section allowed",
+        "Test: capture-learning.md documents the optional escape_point field in its output shape",
+        "Test: the draft record shape in the agent docs validates against learning-schema.json when escape_point is present",
+        "Existing agent doc tests (test_attribution_tracer_agent.py, test_capture_learning_v2.py, test_artifact_grounding_judge_agent.py) still pass"
+      ],
+      "blocked_by": [
+        "T-0135"
+      ],
+      "status": "done",
+      "branch": null,
+      "pr": "gh pr create --base main --head feat/phase-1-attribution-spine --title \"Phase 1 attribution spine\"",
+      "task_type": "code",
+      "summary": "attribution-tracer.md and capture-learning.md document an optional escape_point {path, section|null} in draft records; log-learning.py validates it.",
+      "files_touched": [
+        "claude-code-shared/agents/learning/attribution-tracer.md",
+        "claude-code-shared/agents/learning/capture-learning.md",
+        "claude-code-shared/scripts/tests/test_attribution_tracer_agent.py",
+        "claude-code-shared/scripts/tests/test_capture_learning_v2.py",
+        "claude-code-shared/scripts/tests/test_escape_point_agent_docs.py"
+      ],
+      "tests": {
+        "passed": 109,
+        "failed": 0
+      },
+      "commit": "49042bb4eca4046eed2a718fbfb4b71e983eae4f",
+      "log_path": "docs/tasks/.logs/20261103-1510-phase-1-attribution-spine/T-0136.md"
+    },
+    {
+      "id": "T-0137",
+      "title": "Per-host snapshots-<host>.json run counts",
+      "type": "AFK",
+      "description": "cc-usage-benchmark.py write_snapshot (lines ~605-615) writes to snapshots-<host>.json (host from hostname -s) instead of snapshots.json, so two machines never conflict. The existing claude-code-shared/usage-reports/snapshots.json becomes this machine's file via a one-time git rename. First resolve the SNAPSHOT_PATH/REPORT_DIR mismatch: the benchmark defaults REPORT_DIR to ~/.cache/cc-usage-reports while weekly-usage-report.sh defaults to the repo usage-reports/ dir, and the repo copy is the current one (the ~/.cache copy is stale since July), so verify which path the weekly run actually writes and make the rename target that path. The usage report's own trend and digest views keep reading this machine's local file. A loader helper returns the per-skill-per-week run count as the sum of mix in adherence.skills.<slug> across all snapshots-*.json files (a machine that never reports adds nothing). Characterization tests for current snapshot read/write behavior are written before the change.",
+      "acceptance_criteria": [
+        "Test: write_snapshot writes snapshots-<host>.json and never touches another host's file",
+        "Test: existing trend, digest and drift views produce identical output from the renamed local file (characterization test written first)",
+        "Test: the summing loader totals mix counts per skill per week across two host files and ignores a missing host",
+        "Test: re-running write_snapshot for the same week is idempotent",
+        "The committed snapshots.json is renamed to this host's file with its history intact (git detects the rename)"
+      ],
+      "blocked_by": [],
+      "status": "done",
+      "branch": null,
+      "pr": "gh pr create --base main --head feat/phase-1-attribution-spine --title \"Phase 1 attribution spine\"",
+      "task_type": "code",
+      "summary": "write_snapshot writes snapshots-<host>.json, load_run_counts() sums mix across hosts, snapshots.json renamed via git mv; benchmark default REPORT_DIR now matches the weekly run's repo usage-reports dir.",
+      "files_touched": [
+        "claude-code-shared/scripts/usage/cc-usage-benchmark.py",
+        "claude-code-shared/scripts/tests/test_cc_usage_snapshots.py",
+        "claude-code-shared/skills/cc-usage-analytics/SKILL.md",
+        "claude-code-shared/usage-reports/snapshots-Eric-Lingrens-Mac-0142.json"
+      ],
+      "tests": {
+        "passed": 20,
+        "failed": 0
+      },
+      "commit": "7606b549bc62663517e5264f6c204f419905259b",
+      "log_path": "docs/tasks/.logs/20261103-1510-phase-1-attribution-spine/T-0137.md"
+    },
+    {
+      "id": "T-0138",
+      "title": "Change-record writer: scan merged PRs on main and write attribution/change-records records",
+      "type": "AFK",
+      "description": "A new idempotent script (claude-code-shared/scripts/attribution/write-change-records.py) scans git log on main for merge commits touching claude-code-shared/** and writes one record per merge to attribution/change-records/<change_id>.json, keyed by merged_sha (re-running never duplicates). A new contracts/change-record-schema.json defines the record: change_id, lane (seed|learnings|manual), source_refs, target_repo, touched_paths, touched sections (derived from diff hunks, e.g. the SKILL.md heading each hunk falls under), touched_units (skills/agents/scripts derived from paths), kind (skill|agent|contract|script|hook|config), base_sha, merged_sha, merged_at. Only merges that change skill, agent, script, hook or contract files get a record; merges that only add learning rows or file issues get none. Records are passive, written after the merge, and never block or alter how merges happen. This creates attribution/change-records/ early, so the existing publish-guard test (test_publish_seed_bank_guard.py) is extended to cover a record file. Tests use a temp git repo with fixture merge commits.",
+      "acceptance_criteria": [
+        "Test: a merge touching a SKILL.md produces a record whose touched_units, kind, sections and shas are correct",
+        "Test: a merge that only changes learnings/unified-learnings.jsonl produces no record",
+        "Test: re-running the writer on the same history writes no new files and leaves existing ones byte-identical",
+        "Test: every written record validates against change-record-schema.json",
+        "Test: publish guard still proves attribution/ never matches the publish.json include allowlist with a record present",
+        "run-all-tests.sh passes"
+      ],
+      "blocked_by": [],
+      "status": "done",
+      "branch": null,
+      "pr": "gh pr create --base main --head feat/phase-1-attribution-spine --title \"Phase 1 attribution spine\"",
+      "task_type": "code",
+      "summary": "Added write-change-records.py (idempotent, first-parent merges on main) writing records to attribution/change-records/chg-<sha12>.json, plus change-record-schema.json and extended publish guard test.",
+      "files_touched": [
+        "claude-code-shared/scripts/attribution/write-change-records.py",
+        "claude-code-shared/contracts/change-record-schema.json",
+        "claude-code-shared/contracts/change-record-contract.md",
+        "claude-code-shared/contracts/OVERVIEW.md",
+        "claude-code-shared/scripts/tests/test_write_change_records.py",
+        "claude-code-shared/scripts/tests/test_publish_seed_bank_guard.py"
+      ],
+      "tests": {
+        "passed": 103,
+        "failed": 0
+      },
+      "commit": "6b0f00f46ec7599234ea56f43b48be58913e138c",
+      "log_path": "docs/tasks/.logs/20261103-1510-phase-1-attribution-spine/T-0138.md"
+    },
+    {
+      "id": "T-0139",
+      "title": "Trailer parsing: Seed-Id and Learning-Ids set lane and source_refs",
+      "type": "AFK",
+      "description": "The change-record writer reads commit trailers: 'Seed-Id: <id>' marks lane seed, 'Learning-Ids: <ids>' (one cluster commit) marks lane learnings with each id in source_refs, and merges with neither are lane manual (the user's own hand-made PRs). Document the trailer convention in a resource file under claude-code-shared/resources/ so Phase 2 lane skills emit exactly these trailers. Hand-made dotfiles PRs land as merge commits (e.g. Merge pull request #95), so for those the record stores the merge commit as merged_sha and its first parent as base_sha; the writer must handle both merge and squash commits.",
+      "acceptance_criteria": [
+        "Test: a commit with a Seed-Id trailer yields lane seed with the seed id in source_refs",
+        "Test: a commit with Learning-Ids: a,b yields lane learnings with both ids in source_refs",
+        "Test: a merge commit with no trailer yields lane manual",
+        "Test: both a merge commit and a squash commit are recorded with correct base_sha and merged_sha",
+        "Test: the trailer convention doc exists and names both trailers exactly"
+      ],
+      "blocked_by": [
+        "T-0138"
+      ],
+      "status": "done",
+      "branch": null,
+      "pr": "gh pr create --base main --head feat/phase-1-attribution-spine --title \"Phase 1 attribution spine\"",
+      "task_type": "code",
+      "summary": "Change-record writer parses Seed-Id (lane seed) and Learning-Ids (lane learnings) trailers, defaults to manual, handles merge and squash commits; convention documented in resources/change-record-trailers.md.",
+      "files_touched": [
+        "claude-code-shared/scripts/attribution/write-change-records.py",
+        "claude-code-shared/scripts/tests/test_write_change_records.py",
+        "claude-code-shared/resources/change-record-trailers.md"
+      ],
+      "tests": {
+        "passed": 104,
+        "failed": 0
+      },
+      "commit": "bd5e320fe29bc06c5c7d73f8c45cb7896b9a1cff",
+      "log_path": "docs/tasks/.logs/20261103-1510-phase-1-attribution-spine/T-0139.md"
+    },
+    {
+      "id": "T-0140",
+      "title": "run-all-tests.sh: emit per-test-file pass/fail as JSON",
+      "type": "AFK",
+      "description": "run-all-tests.sh gains a JSON results output (path from RUN_ALL_TESTS_JSON; unset means current behavior unchanged): a map of repo-relative test file to pass|fail, plus totals. Default stdout, summary and exit code stay identical. Characterization of the existing PASS/FAIL output is covered first in test-run-all-tests.sh, then the JSON option is added. This is the output format Phase 2's lane gate will reuse. run-all-tests.sh is a protected path, so this goes through the human grill and PR path.",
+      "acceptance_criteria": [
+        "Test: with RUN_ALL_TESTS_JSON set, the file lists every test run with pass/fail and correct totals (fixture tree with one passing and one failing file)",
+        "Test: without RUN_ALL_TESTS_JSON, stdout and exit codes are unchanged",
+        "Test: the JSON option never changes the exit code",
+        "test-run-all-tests.sh passes and run-all-tests.sh passes"
+      ],
+      "blocked_by": [],
+      "status": "done",
+      "branch": null,
+      "pr": "gh pr create --base main --head feat/phase-1-attribution-spine --title \"Phase 1 attribution spine\"",
+      "task_type": "code",
+      "summary": "run-all-tests.sh writes {results:{file:pass|fail}, totals:{passed,failed,total}} JSON when RUN_ALL_TESTS_JSON is set; stdout and exit code unchanged.",
+      "files_touched": [
+        "run-all-tests.sh",
+        "claude-code-shared/scripts/tests/test-run-all-tests.sh"
+      ],
+      "tests": {
+        "passed": 102,
+        "failed": 0
+      },
+      "commit": "9eee4cea8c539c0c3912ada3db8b947b97568af5",
+      "log_path": "docs/tasks/.logs/20261103-1510-phase-1-attribution-spine/T-0140.md"
+    },
+    {
+      "id": "T-0141",
+      "title": "CI: base vs head per-test-file JSON artifact with an informational PR comment",
+      "type": "AFK",
+      "description": "Extend .github/workflows/test.yml (or add a sibling workflow) to run the suite for the PR base and head, emit the T-0140 JSON for each, upload them as one artifact (base vs head per test file), and post a PR comment when the set of passing files changed. The new steps are informational only: continue-on-error, never a required or blocking check, and the existing Test job's pass/fail behavior is unchanged. A small script (claude-code-shared/scripts/attribution/ci-snapshot-diff.py) computes the base-vs-head comparison so the logic is testable locally.",
+      "acceptance_criteria": [
+        "Test: ci-snapshot-diff.py reports newly failing, newly passing and unchanged files from two fixture JSON inputs",
+        "Test: the workflow YAML parses, the new steps are marked continue-on-error, and the existing run-all-tests step is unchanged",
+        "Test: identical base and head results produce no PR comment text",
+        "run-all-tests.sh passes"
+      ],
+      "blocked_by": [
+        "T-0140"
+      ],
+      "status": "done",
+      "branch": null,
+      "pr": "gh pr create --base main --head feat/phase-1-attribution-spine --title \"Phase 1 attribution spine\"",
+      "task_type": "code",
+      "summary": "Added informational test-snapshot.yml workflow (continue-on-error, test.yml untouched) and ci-snapshot-diff.py computing base-vs-head per-test-file comparison with PR comment text only when passing set changed.",
+      "files_touched": [
+        ".github/workflows/test-snapshot.yml",
+        "claude-code-shared/scripts/attribution/ci-snapshot-diff.py",
+        "claude-code-shared/scripts/attribution/ci-post-snapshot-comment.sh",
+        "claude-code-shared/scripts/tests/test_ci_snapshot_diff.py"
+      ],
+      "tests": {
+        "passed": 105,
+        "failed": 0
+      },
+      "commit": "26c156437887e95406454e43e2aad7103923fb35",
+      "log_path": "docs/tasks/.logs/20261103-1510-phase-1-attribution-spine/T-0141.md"
+    },
+    {
+      "id": "T-0142",
+      "title": "Attach the CI test snapshot to manual change records",
+      "type": "AFK",
+      "description": "The change-record writer attaches the CI per-test-file base-vs-head snapshot (T-0141 artifact) to each manual-lane record as ci_snapshot. It fetches the artifact for the merged PR's head sha via gh run download (how to fetch it for a merged PR is unverified in the seed, so the fetch is isolated in one function behind a stub-able gh call). When no artifact is available, the machine is offline, or gh fails, ci_snapshot is null and the record is still written. The attachment is informational only and never blocks. change-record-schema.json gains the optional ci_snapshot field.",
+      "acceptance_criteria": [
+        "Test: with a stubbed gh that returns an artifact, the manual record carries ci_snapshot matching the artifact",
+        "Test: with gh failing or no artifact, the record is written with ci_snapshot null",
+        "Test: seed and learnings lane records do not require ci_snapshot",
+        "Test: records with ci_snapshot validate against change-record-schema.json"
+      ],
+      "blocked_by": [
+        "T-0138",
+        "T-0141"
+      ],
+      "status": "done",
+      "branch": null,
+      "pr": "gh pr create --base main --head feat/phase-1-attribution-spine --title \"Phase 1 attribution spine\"",
+      "task_type": "code",
+      "summary": "Manual-lane change records carry optional ci_snapshot fetched by fetch_ci_snapshot() via gh (null on any failure); schema gains ci_snapshot. Fetch path for merged PRs is unverified against real GitHub.",
+      "files_touched": [
+        "claude-code-shared/scripts/attribution/write-change-records.py",
+        "claude-code-shared/contracts/change-record-schema.json",
+        "claude-code-shared/contracts/change-record-contract.md",
+        "claude-code-shared/scripts/tests/test_write_change_records.py"
+      ],
+      "tests": {
+        "passed": 108,
+        "failed": 0
+      },
+      "commit": "c88f3b7e209b76ce06befa20543d55f55d8a733d",
+      "log_path": "docs/tasks/.logs/20261103-1510-phase-1-attribution-spine/T-0142.md"
+    },
+    {
+      "id": "T-0143",
+      "title": "Commit change records and run the writer from the weekly job and on demand",
+      "type": "AFK",
+      "description": "Add a --commit mode to the writer that stages only attribution/change-records/ files and creates one commit on the current branch (no push, no interference with merging) plus an on-demand entry point. Hook it into the existing weekly job (scripts/usage/weekly-usage-report.sh, already scheduled by launchd/com.ericlingren.cc-usage-report.plist) so records are written after merges each week. If no new records exist, no commit is made.",
+      "acceptance_criteria": [
+        "Test: --commit creates exactly one commit containing only attribution/change-records/ files in a temp repo",
+        "Test: --commit with nothing new makes no commit",
+        "Test: a dirty tree with unrelated changes is not swept into the commit",
+        "Test: weekly-usage-report.sh invokes the writer (stubbed) and still writes its report if the writer fails",
+        "run-all-tests.sh passes"
+      ],
+      "blocked_by": [
+        "T-0138",
+        "T-0139"
+      ],
+      "status": "done",
+      "branch": null,
+      "pr": "gh pr create --base main --head feat/phase-1-attribution-spine --title \"Phase 1 attribution spine\"",
+      "task_type": "code",
+      "summary": "write-change-records.py --commit stages only attribution/change-records files and makes one local commit; commit-change-records.sh on-demand entry; weekly-usage-report.sh runs the writer and tolerates failure. One flaky pre-existing failure (cmux-session-lock).",
+      "files_touched": [
+        "claude-code-shared/scripts/attribution/change_records_commit.py",
+        "claude-code-shared/scripts/attribution/commit-change-records.sh",
+        "claude-code-shared/scripts/attribution/write-change-records.py",
+        "claude-code-shared/scripts/usage/weekly-usage-report.sh",
+        "claude-code-shared/scripts/tests/test_commit_change_records.py"
+      ],
+      "tests": {
+        "passed": 108,
+        "failed": 1
+      },
+      "commit": "14ee27a7c648afaa003e82e6020bd842210949ce",
+      "log_path": "docs/tasks/.logs/20261103-1510-phase-1-attribution-spine/T-0143.md"
+    },
+    {
+      "id": "T-0144",
+      "title": "Backfill change records for merged PRs over the last 60 days",
+      "type": "AFK",
+      "description": "Run the change-record writer with a 60-day --since window against this repo's main (CI snapshots are null for old PRs) and commit the resulting attribution/change-records/ records. Confirm the record count against git log --merges for the window and spot-check that skill-touching merges have correct touched_units and sections. This is the data causal tagging needs from day one.",
+      "acceptance_criteria": [
+        "Test: a validation test globs attribution/change-records/*.json and checks each record against change-record-schema.json, change_id uniqueness and a merged_sha that exists in git",
+        "Test: merged_at of every committed record lies within the backfill window or later",
+        "Only merges changing skill, agent, script, hook or contract files have records",
+        "attribution/ remains excluded from publishing (publish guard test passes)",
+        "run-all-tests.sh passes"
+      ],
+      "blocked_by": [
+        "T-0139",
+        "T-0143"
+      ],
+      "status": "done",
+      "branch": null,
+      "pr": "gh pr create --base main --head feat/phase-1-attribution-spine --title \"Phase 1 attribution spine\"",
+      "task_type": "code",
+      "summary": "Backfilled 21 change records for 60-day PR merges (ci_snapshot null) plus a validation test. Note: the writer also emits records for direct non-PR commits on main (139 of 160 in window), which were not committed; the weekly --commit job would create them.",
+      "files_touched": [
+        "attribution/change-records/",
+        "claude-code-shared/scripts/tests/test_change_records_backfill.py"
+      ],
+      "tests": {
+        "passed": 112,
+        "failed": 0
+      },
+      "commit": "70e2406ff0391df0c06ba498df4e0fcc3576be32",
+      "log_path": "docs/tasks/.logs/20261103-1510-phase-1-attribution-spine/T-0144.md"
+    },
+    {
+      "id": "T-0145",
+      "title": "Causal tagging: regression_of, recurrence_of or new_defect on each new learning",
+      "type": "AFK",
+      "description": "A tagging script (claude-code-shared/scripts/learning/tag-attribution.py) compares a new learning against change records for its skill in roughly the last 60 days and returns one tag: regression_of <change_id> when its escape point (path + section) sits inside a changed section of that change; recurrence_of <cluster_id> when it has the same cause and escape point as an already-applied learning (status applied; until Phase 2 introduces clusters, that learning's id stands in as the cluster_id); new_defect otherwise (different section or path, or no change record). A learning with a null section or null improves can never get regression_of. learning-schema.json gains an optional attribution_tag object ({kind, ref}). log-learning.py calls the tagger server-side when writing (protected path, human grill and PR path); callers cannot supply attribution_tag.",
+      "acceptance_criteria": [
+        "Test: escape point inside a changed section of a recent change yields regression_of with that change_id",
+        "Test: same cause and escape point as an applied learning yields recurrence_of",
+        "Test: different path, or same path but untouched section, yields new_defect",
+        "Test: null section never yields regression_of and falls back to new_defect",
+        "Test: a change older than the 60-day window is ignored",
+        "Test: log-learning.py writes the tag and rejects a caller-supplied attribution_tag",
+        "run-all-tests.sh passes"
+      ],
+      "blocked_by": [
+        "T-0134",
+        "T-0135",
+        "T-0138"
+      ],
+      "status": "done",
+      "branch": null,
+      "pr": "gh pr create --base main --head feat/phase-1-attribution-spine --title \"Phase 1 attribution spine\"",
+      "task_type": "code",
+      "summary": "tag-attribution.py tags learnings regression_of/recurrence_of/new_defect; log-learning.py stamps attribution_tag and rejects caller-supplied tags; schema gains attribution_tag.",
+      "files_touched": [
+        "claude-code-shared/scripts/learning/tag-attribution.py",
+        "claude-code-shared/scripts/learning/log-learning.py",
+        "claude-code-shared/contracts/learning-schema.json",
+        "claude-code-shared/scripts/tests/test_tag_attribution.py"
+      ],
+      "tests": {
+        "passed": 109,
+        "failed": 0
+      },
+      "commit": "82c7e8be53963be32ee350e84290d839316e93ce",
+      "log_path": "docs/tasks/.logs/20261103-1510-phase-1-attribution-spine/T-0145.md"
+    },
+    {
+      "id": "T-0146",
+      "title": "Verify regression_of tags against the actual diff; downgrade ungrounded ones",
+      "type": "AFK",
+      "description": "Every regression_of tag is checked against the real diff of the tagged change using the artifact-grounding-judge pattern. A deterministic helper loads the change's diff for the escape-point path and section; agents/learning/artifact-grounding-judge.md gains the regression_of check (verdict, confidence, reason as today). An ungrounded tag is downgraded to new_defect and the learning keeps its other fields. The judge outputs only verdict, confidence and reason, so the downgrade is applied by the caller script, not by the judge.",
+      "acceptance_criteria": [
+        "Test: a regression_of tag whose section was edited in the change's diff is kept",
+        "Test: a tag whose section is absent from the diff is downgraded to new_defect",
+        "Test: a failed or errored judge call downgrades to new_defect rather than keeping an unverified tag",
+        "Test: artifact-grounding-judge.md documents the regression_of check and existing judge doc tests pass"
+      ],
+      "blocked_by": [
+        "T-0145"
+      ],
+      "status": "done",
+      "branch": null,
+      "pr": "gh pr create --base main --head feat/phase-1-attribution-spine --title \"Phase 1 attribution spine\"",
+      "task_type": "code",
+      "summary": "log-learning.py verifies regression_of tags against the real diff (load-change-diff.py + artifact-grounding-judge regression check); ungrounded, errored or unverifiable tags downgrade to new_defect. Judge cmd via LOG_LEARNING_JUDGE_CMD.",
+      "files_touched": [
+        "claude-code-shared/scripts/learning/load-change-diff.py",
+        "claude-code-shared/scripts/learning/log-learning.py",
+        "claude-code-shared/agents/learning/artifact-grounding-judge.md",
+        "claude-code-shared/scripts/tests/test_verify_regression_tag.py",
+        "claude-code-shared/scripts/tests/test_tag_attribution.py"
+      ],
+      "tests": {
+        "passed": 112,
+        "failed": 0
+      },
+      "commit": "25cd0c5712d8bbd81eed8a2be63a5927ea774aff",
+      "log_path": "docs/tasks/.logs/20261103-1510-phase-1-attribution-spine/T-0146.md"
+    },
+    {
+      "id": "T-0147",
+      "title": "Per-skill correction rate from learnings and summed run counts",
+      "type": "AFK",
+      "description": "A metrics module (claude-code-shared/scripts/usage/correction-rate.py) computes per-skill correction rate per week: learnings per skill (unified-learnings.jsonl timestamp + improves) divided by runs of that skill that week (summed mix across the per-host snapshot files from T-0137). A skill is alarm-eligible only when it had at least 10 runs in the window; otherwise the window widens to 2 to 4 weeks. Learnings with no improves skill are excluded from rates and reported as a count. hook-audit.jsonl is not used as a quality signal.",
+      "acceptance_criteria": [
+        "Test: rate equals learnings divided by summed runs across two host files for a fixture week",
+        "Test: a skill under 10 runs widens its window up to 4 weeks, and stays non-alarmable if still under 10",
+        "Test: learnings with improves null are excluded and counted in the output",
+        "Test: hook-audit.jsonl data does not affect the result",
+        "run-all-tests.sh passes"
+      ],
+      "blocked_by": [
+        "T-0137"
+      ],
+      "status": "done",
+      "branch": null,
+      "pr": "gh pr create --base main --head feat/phase-1-attribution-spine --title \"Phase 1 attribution spine\"",
+      "task_type": "code",
+      "summary": "correction-rate.py computes per-skill correction rate (learnings / summed per-host runs), widening window to 4 weeks until 10 runs, counting unattributed learnings, ignoring hook-audit.jsonl. Full suite had one flaky pre-existing failure (cmux-session-lock.test.sh).",
+      "files_touched": [
+        "claude-code-shared/scripts/usage/correction-rate.py",
+        "claude-code-shared/scripts/tests/test_correction_rate.py"
+      ],
+      "tests": {
+        "passed": 104,
+        "failed": 1
+      },
+      "commit": "d6bb4de108cfbe82c12dc651ee7e527e5d767e75",
+      "log_path": "docs/tasks/.logs/20261103-1510-phase-1-attribution-spine/T-0147.md"
+    },
+    {
+      "id": "T-0148",
+      "title": "Median output tokens per skill trend line",
+      "type": "AFK",
+      "description": "Add an alert-free trend line to the usage report: median output tokens per skill per week. It never triggers an alarm. Reuse the benchmark's existing transcript parsing of output_tokens (cc-usage-benchmark.py around lines 307, 444, 913); per-skill attribution of tokens is not confirmed in the seed, so the task first locates where skill identity is available per session and derives from there. Characterization tests of existing report output are written first.",
+      "acceptance_criteria": [
+        "Test: median output tokens per skill is computed correctly from fixture session data (odd and even counts)",
+        "Test: existing report sections are unchanged (characterization test written first)",
+        "Test: the trend line is never included in alert output",
+        "run-all-tests.sh passes"
+      ],
+      "blocked_by": [
+        "T-0147"
+      ],
+      "status": "done",
+      "branch": null,
+      "pr": null,
+      "task_type": "code",
+      "summary": "Merge conflict during wave integration. Worktree implemented --tokens median output tokens view (e82eb3d on worktree-agent-a0ee9769825435fba) but conflicted with T-0143's weekly-usage-report.sh edit. Re-run build-code to retry on the merged base.",
+      "files_touched": [
+        "claude-code-shared/scripts/usage/cc-usage-benchmark.py",
+        "claude-code-shared/scripts/usage/weekly-usage-report.sh",
+        "claude-code-shared/scripts/tests/test_cc_usage_token_trend.py",
+        "claude-code-shared/skills/cc-usage-analytics/SKILL.md"
+      ],
+      "tests": {
+        "passed": 109,
+        "failed": 0
+      },
+      "log_path": "docs/tasks/.logs/20261103-1510-phase-1-attribution-spine/T-0148.md"
+    },
+    {
+      "id": "T-0149",
+      "title": "Weekly drift and verified-regression alerts with a suspect list",
+      "type": "AFK",
+      "description": "A detector (claude-code-shared/scripts/usage/drift-alert.py) runs from the weekly job, compares metric windows per unit, and alerts on drift or on a verified regression_of tag. Each alert names the skill, the before and after numbers, and suspect changes newest first with PR links (from change records). Alert-only: no automatic revert PR, no bisect. Delivery uses scripts/notify/notify.sh and the alert text is also included in the weekly digest. Skills below the 10-run threshold never alarm.",
+      "acceptance_criteria": [
+        "Test: a rate rise over threshold on an eligible skill alerts with before/after numbers",
+        "Test: suspect changes are listed newest first with PR links built from change records",
+        "Test: a verified regression_of tag alerts even when the rate is flat",
+        "Test: an ungrounded (downgraded) tag does not alert",
+        "Test: the detector performs no git writes and opens no PRs",
+        "run-all-tests.sh passes"
+      ],
+      "blocked_by": [
+        "T-0143",
+        "T-0146",
+        "T-0147"
+      ],
+      "status": "done",
+      "branch": null,
+      "pr": "gh pr create --base main --head feat/phase-1-attribution-spine --title \"Phase 1 attribution spine\"",
+      "task_type": "code",
+      "summary": "drift-alert.py compares per-skill correction-rate windows, alerts on rate rise >=0.10 or a surviving regression_of tag with before/after numbers and suspect changes newest first with PR links; weekly-usage-report.sh runs it, includes alerts in digest, tolerates failure.",
+      "files_touched": [
+        "claude-code-shared/scripts/usage/drift-alert.py",
+        "claude-code-shared/scripts/usage/weekly-usage-report.sh",
+        "claude-code-shared/scripts/tests/test_drift_alert.py",
+        "claude-code-shared/scripts/tests/test_commit_change_records.py"
+      ],
+      "tests": {
+        "passed": 114,
+        "failed": 0
+      },
+      "commit": "0e22717220e0557160c174e753242c10e13ca1a2",
+      "log_path": "docs/tasks/.logs/20261103-1510-phase-1-attribution-spine/T-0149.md"
+    },
+    {
+      "id": "T-0150",
+      "title": "change-revert <change_id>: revert one change in one command",
+      "type": "AFK",
+      "description": "A new command (claude-code-shared/scripts/attribution/change-revert.sh, exposed as 'change-revert <change_id>' following how other shared scripts such as reviews.sh are aliased) looks up the change record, runs git revert on its merged_sha (with -m 1 when it is a merge commit, since hand-made PRs land as merge commits), and opens a normal revert PR through gh that goes through the same gate as any other PR. It never merges. An unknown change_id or a revert conflict exits non-zero with a clear message and leaves the tree clean.",
+      "acceptance_criteria": [
+        "Test: reverting a squash-commit record creates a revert commit on a new branch (temp repo, gh stubbed)",
+        "Test: reverting a merge-commit record uses -m 1",
+        "Test: an unknown change_id exits non-zero and changes nothing",
+        "Test: a conflicting revert aborts and leaves the working tree clean",
+        "Test: the PR is opened via gh pr create and never merged"
+      ],
+      "blocked_by": [
+        "T-0138"
+      ],
+      "status": "done",
+      "branch": null,
+      "pr": "gh pr create --base main --head feat/phase-1-attribution-spine --title \"Phase 1 attribution spine\"",
+      "task_type": "code",
+      "summary": "change-revert.sh 'change-revert <change_id>' reverts the record's merged_sha (-m 1 for merges) in a temp worktree, opens a PR via gh pr create, never merges; aliased in .zshrc.",
+      "files_touched": [
+        ".zshrc",
+        "claude-code-shared/scripts/attribution/change-revert.sh",
+        "claude-code-shared/scripts/tests/test-change-revert.sh"
+      ],
+      "tests": {
+        "passed": 43,
+        "failed": 0
+      },
+      "commit": "ea2d4d19236ac7f54dbf6ab4400ba02368934d37",
+      "log_path": "docs/tasks/.logs/20261103-1510-phase-1-attribution-spine/T-0150.md"
+    },
+    {
+      "id": "T-0151",
+      "title": "Detector fire drills on fixtures in run-all-tests.sh",
+      "type": "AFK",
+      "description": "Add the five fixture fire drills for the attribution and alert pipeline as a pytest file picked up by run-all-tests.sh: regression in the changed section, different-path new_defect, recurrence after a fix, rare skill with one learning, busy week with a normal rate (no alarm). Fixtures only; real bugs are never injected into live skills and no real learning rows are written. Document that every real false alarm or missed regression becomes a new fixture.",
+      "acceptance_criteria": [
+        "Test: regression in the changed section yields regression_of and an alert",
+        "Test: a learning in a different path yields new_defect and no regression alert",
+        "Test: recurrence after a fix yields recurrence_of",
+        "Test: a rare skill with one learning does not alarm",
+        "Test: a busy week with a normal rate does not alarm",
+        "Test: the drill file runs under run-all-tests.sh and uses no live skills or real learning rows"
+      ],
+      "blocked_by": [
+        "T-0145",
+        "T-0146",
+        "T-0149"
+      ],
+      "status": "done",
+      "branch": null,
+      "pr": "gh pr create --base main --head feat/phase-1-attribution-spine --title \"Phase 1 attribution spine\"",
+      "task_type": "code",
+      "summary": "test_detector_fire_drills.py runs five fixture drills (regression, different-path new_defect, recurrence, rare skill, busy week) through the real pipeline scripts against a temp repo with stub judge and notifier; rule documented in resources/detector-fire-drills.md.",
+      "files_touched": [
+        "claude-code-shared/scripts/tests/test_detector_fire_drills.py",
+        "claude-code-shared/resources/detector-fire-drills.md"
+      ],
+      "tests": {
+        "passed": 115,
+        "failed": 0
+      },
+      "commit": "09fd589e175333c8140cbb06e1e1b8591a48d03b",
+      "log_path": "docs/tasks/.logs/20261103-1510-phase-1-attribution-spine/T-0151.md"
+    }
+  ],
+  "follow_ups": []
+}

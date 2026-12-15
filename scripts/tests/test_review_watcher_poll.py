@@ -129,3 +129,19 @@ def test_dry_run_writes_nothing_and_json(env):
     out = json.loads(run("--json"))
     assert out[0]["request_id"] == "RRE_1"
     assert json.loads(run("--json")) == []
+
+
+def review(login, submitted):
+    return {"author": {"login": login}, "submittedAt": submitted}
+
+
+def test_rereview_needs_my_review_submitted_before_this_request(env):
+    load, run, _ = env
+    earlier = review(ME, "2026-11-04T09:00:00Z")
+    later = review(ME, "2026-11-04T11:00:00Z")
+    load(dict(pr(1), reviews={"nodes": [earlier]}),
+             dict(pr(2), reviews={"nodes": [review("bob", "2026-11-04T09:00:00Z"), later]}),
+             dict(pr(3), reviews={"nodes": [review(ME, None)]}),
+             pr(4))
+    assert {e["pr"]: e["data"]["rereview"] for e in json.loads(run("--json", "--dry-run"))} == {
+        1: True, 2: False, 3: False, 4: False}

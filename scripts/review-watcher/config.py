@@ -16,22 +16,34 @@ import os
 import sys
 from datetime import time
 
+# The shared watcher core lives next to this folder. Every review-watcher module imports
+# config first, so the core is importable from all of them (and from scripts run directly).
+CORE_DIR = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "watcher-core"))
+if CORE_DIR not in sys.path:
+    sys.path.insert(0, CORE_DIR)
+# Hours shared by every watcher live in the sibling watcher-settings folder.
+SETTINGS_DIR = os.path.normpath(os.path.join(CORE_DIR, "..", "watcher-settings"))
+if SETTINGS_DIR not in sys.path:
+    sys.path.insert(0, SETTINGS_DIR)
+
+from watcher_identity import WatcherIdentity  # noqa: E402
+from watcher_hours import (  # noqa: E402,F401
+    ACTIVE_WINDOW_END, ACTIVE_WINDOW_START, MANUAL_RUN_MINUTES, OFFICE_HOURS_END,
+    OFFICE_HOURS_START, TIMEZONE, WEEKDAYS,
+)
+
+# What this watcher is called to the shared core: state dir, env-hook prefix
+# (REVIEW_WATCHER_*), launchd label and the worker guard flag.
+IDENTITY = WatcherIdentity(
+    name="review-watcher", label="local.review-watcher", worker_env_flag="REVIEW_WORKER",
+)
+
 # --- the config block -------------------------------------------------------
 
-TIMEZONE = "America/Los_Angeles"
-CHECK_INTERVAL_MINUTES = 10
-# Watcher runs only inside this window (weekdays, local to TIMEZONE).
-ACTIVE_WINDOW_START = time(8, 50)
-ACTIVE_WINDOW_END = time(18, 0)
-# Office hours used to measure waits (weekdays, local to TIMEZONE).
-OFFICE_HOURS_START = time(9, 0)
-OFFICE_HOURS_END = time(18, 0)
-WEEKDAYS = (0, 1, 2, 3, 4)  # Monday=0
-# A review-rerun outside that window keeps the watcher ticking this long (manual_window.py).
-MANUAL_RUN_MINUTES = 90
+CHECK_INTERVAL_MINUTES = 5
 MAX_CONCURRENT_REVIEWS = 2
-REVIEW_TIMEOUT_MINUTES = 45
-# Review Watcher workspace queue view redraw interval (env override is a test hook).
+REVIEW_TIMEOUT_MINUTES = 30
+# Review Queue workspace view redraw interval (env override is a test hook).
 QUEUE_VIEW_REFRESH_SECONDS = int(os.environ.get("QUEUE_VIEW_REFRESH_SECONDS") or 30)
 REMINDER_AFTER_OFFICE_MINUTES = 60
 # An alerter review banner (Options actions) closes itself after this long.
@@ -52,9 +64,7 @@ NODE_BIN_DIR = os.path.join(
 )
 # Office profile (cco): review requests are work PRs.
 CLAUDE_CONFIG_DIR = os.path.expanduser("~/.cco")
-STATE_DIR = os.environ.get("REVIEW_WATCHER_HOME") or os.path.expanduser(
-    "~/.local/state/review-watcher"
-)
+STATE_DIR = IDENTITY.state_dir()
 RUNS_DIR = os.path.join(STATE_DIR, "runs")
 # Local clones the watcher reviews from (never the working checkout: each run gets
 # its own detached git worktree under RUNS_DIR). Defaults to the office-profile (cco)
@@ -80,6 +90,9 @@ REPO_CHECKOUTS = (
 )
 EVENT_LOG_PATH = os.path.join(STATE_DIR, "events.jsonl")
 STATE_PATH = os.path.join(STATE_DIR, "state.json")
+# Written by the live queue view at start (pid + start time); workspace.ensure() reads it to
+# tell a running view from a workspace cmux restored as a plain shell.
+VIEW_PID_FILE = os.path.join(STATE_DIR, "view.pid")
 
 # --- end of block -----------------------------------------------------------
 

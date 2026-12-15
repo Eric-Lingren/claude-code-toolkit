@@ -4,11 +4,12 @@ import importlib.util
 import io
 import json
 import pathlib
-import subprocess
 import sys
 import types
 
 import pytest
+
+from main_repo import init_main_repo
 
 SHARED = pathlib.Path(__file__).resolve().parents[2]
 LOG_LEARNING = SHARED / "scripts" / "learning" / "log-learning.py"
@@ -25,7 +26,7 @@ LEARNING = {
     "lesson": "Always repro first.",
     "fix": "Make repro mandatory.",
     "evidence": [{"source": "artifact", "ref": "docs/x.json", "quote": "q"}],
-    "confidence": "candidate",
+    "confidence": "candidate", "correction_kind": "unsorted",
     "escape_point": {"path": "skills/debug/SKILL.md", "section": "## Instrument"},
 }
 
@@ -40,9 +41,7 @@ def ll():
 
 def _run(ll, monkeypatch, tmp_path):
     out = tmp_path / "out"
-    repo = tmp_path / "dotfiles"
-    repo.mkdir()
-    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    repo = init_main_repo(tmp_path / "dotfiles")
     monkeypatch.setenv("LOG_LEARNING_DOTFILES_DIR", str(repo))
     monkeypatch.setattr(ll, "LEARNINGS_DIR", out)
     monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(LEARNING)))

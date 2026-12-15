@@ -7,10 +7,14 @@ import shutil
 import subprocess
 import sys
 
+import pytest
+
 from test_log_learning import LOG_LEARNING, MINIMAL_ATTRIBUTION, MINIMAL_SELF
 
 FIXTURES = pathlib.Path(__file__).resolve().parent / "fixtures"
 SESSION = "11111111-2222-4333-8444-555555555555"
+
+pytestmark = pytest.mark.usefixtures("stamp_repo")
 
 
 def _run(payload, dest, *args):

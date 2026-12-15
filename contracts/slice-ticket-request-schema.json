@@ -1,0 +1,56 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "slice-ticket-request-schema",
+  "title": "Slice ticket request",
+  "description": "One request sent to a ticket adapter (GitHub or Linear). Version 1.",
+  "oneOf": [
+    {"$ref": "#/definitions/find_by_title"},
+    {"$ref": "#/definitions/create"},
+    {"$ref": "#/definitions/stamp"}
+  ],
+  "definitions": {
+    "find_by_title": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op", "title"],
+      "properties": {
+        "op": {"const": "find_by_title"},
+        "title": {"type": "string", "minLength": 1}
+      }
+    },
+    "create": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op", "title", "body", "parent", "blocked_by"],
+      "properties": {
+        "op": {"const": "create"},
+        "title": {"type": "string", "minLength": 1},
+        "body": {"type": "string"},
+        "parent": {"type": ["string", "null"], "pattern": "^(#?[0-9]+|[A-Za-z][A-Za-z0-9]*-[0-9]+)$", "description": "Parent ticket id, or null."},
+        "blocked_by": {"type": "array", "items": {"type": "string", "pattern": "^(#?[0-9]+|[A-Za-z][A-Za-z0-9]*-[0-9]+)$"}}
+      }
+    },
+    "stamp": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["op", "ticket_id", "line"],
+      "properties": {
+        "op": {"const": "stamp"},
+        "ticket_id": {"type": "string", "pattern": "^(#?[0-9]+|[A-Za-z][A-Za-z0-9]*-[0-9]+)$"},
+        "line": {"type": "string", "pattern": "^[^:\\n]+:"}
+      }
+    }
+  },
+  "examples": [
+    {"op": "find_by_title", "title": "Add export service"},
+    {
+      "op": "create",
+      "title": "Add export service",
+      "body": "## Why\nExports are slow.\n\nSize budget: green, about 180 code lines or fewer, expected flags: none\n",
+      "parent": "ENG-1234",
+      "blocked_by": ["ENG-1233"]
+    },
+    {"op": "create", "title": "Fix login redirect loop", "body": "## Why\nUsers loop.\n", "parent": null, "blocked_by": []},
+    {"op": "stamp", "ticket_id": "ENG-1235", "line": "Sliced: 3 slices → ENG-1235, ENG-1236, ENG-1237"}
+  ]
+}

@@ -7,6 +7,8 @@ import sys
 
 import pytest
 
+from main_repo import init_main_repo
+
 HERE = pathlib.Path(__file__).resolve().parent
 SHARED = HERE.parents[1]
 VALIDATOR = SHARED / "scripts" / "learning" / "validate-escape-point.py"
@@ -44,7 +46,7 @@ MINIMAL_ATTRIBUTION = {
     "fix": "Add step.",
     "evidence": [{"source": "artifact", "ref": "docs/seeds/foo.json", "quote": "q"}],
     "trace": {"seed": "docs/seeds/foo.json", "branch": "feat/bar"},
-    "confidence": "candidate",
+    "confidence": "candidate", "correction_kind": "unsorted",
 }
 
 
@@ -53,7 +55,7 @@ def repo(tmp_path):
     root = tmp_path / "repo"
     (root / "skills" / "debug").mkdir(parents=True)
     (root / "skills" / "debug" / "SKILL.md").write_text(SKILL_MD)
-    return root
+    return init_main_repo(root)
 
 
 def validate(repo, proposal):
@@ -169,12 +171,11 @@ class TestLogLearningWiring:
         assert "escape_point" not in written(out)[0]
 
 
-class TestDotfilesStampFallback:
-    def test_non_git_dotfiles_dir_nulls_stamp_and_warns(self, repo, tmp_path):
-        out = tmp_path / "out"
-        res = run_log(repo, out, MINIMAL_ATTRIBUTION)
-        assert res.returncode == 0, res.stderr
-        row = written(out)[0]
-        assert row["dotfiles_sha"] is None
-        assert row["dotfiles_dirty"] is None
-        assert "WARNING: could not read git state" in res.stderr
+class TestDotfilesStampFailure:
+    def test_non_git_dotfiles_dir_is_refused_and_nothing_appended(self, tmp_path):
+        plain, out = tmp_path / "plain", tmp_path / "out"
+        plain.mkdir()
+        res = run_log(plain, out, MINIMAL_ATTRIBUTION)
+        assert res.returncode != 0
+        assert f"could not read git state of {plain}" in res.stderr
+        assert not (out / "unified-learnings.jsonl").exists()

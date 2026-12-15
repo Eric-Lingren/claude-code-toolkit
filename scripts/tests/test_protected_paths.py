@@ -1,5 +1,5 @@
 # test_protected_paths.py: tests for protected-paths/check-protected-paths.py and its list file
-# What: every list entry yields needs-grill; unprotected and empty diffs do not; list file is a member; real entries exist
+# What: every list entry yields needs-human-review; unprotected and empty diffs do not; list file is a member; real entries exist
 # When: run by run-all-tests.sh; extend when protected_paths.txt gains entries
 import re
 import subprocess
@@ -36,10 +36,10 @@ def run(*args, stdin=None):
 
 
 @pytest.mark.parametrize("pat", [p for p, _ in entries()])
-def test_each_entry_is_needs_grill(pat):
+def test_each_entry_is_needs_human_review(pat):
     r = run(stdin=f"README.md\n{sample(pat)}\n")
     assert r.returncode == 1
-    assert r.stdout.splitlines()[0] == "needs-grill"
+    assert r.stdout.splitlines()[0] == "needs-human-review"
     assert sample(pat) in r.stdout
 
 
@@ -57,6 +57,7 @@ DETECTOR_PATHS = [
     "claude-code-shared/scripts/attribution/change_records_commit.py",
     "claude-code-shared/scripts/attribution/commit-change-records.sh",
     "claude-code-shared/scripts/attribution/change-revert.sh",
+    "claude-code-shared/scripts/learning/learnings-push.py",
 ]
 
 
@@ -110,7 +111,7 @@ def test_seed_bank_is_not_protected():
     assert not any(p.startswith("seed-bank") for p, _ in entries())
     r = run("seed-bank/example.json")
     assert r.returncode == 0
-    assert "needs-grill" not in r.stdout
+    assert "needs-human-review" not in r.stdout
 
 
 def test_args_form_works():
@@ -120,13 +121,13 @@ def test_args_form_works():
 def test_unprotected_only_is_ok():
     r = run(stdin="README.md\nclaude-code-shared/skills/tdd/SKILL.md\n")
     assert r.returncode == 0
-    assert "needs-grill" not in r.stdout
+    assert "needs-human-review" not in r.stdout
 
 
 def test_empty_diff_is_ok():
     r = run(stdin="")
     assert r.returncode == 0
-    assert "needs-grill" not in r.stdout
+    assert "needs-human-review" not in r.stdout
 
 
 def test_list_file_itself_is_protected():
@@ -140,7 +141,7 @@ def test_missing_list_is_error():
 
 
 LANE_PATHS = [
-    "claude-code-shared/scripts/learnings-lane/lane_gate.py",
+    "claude-code-shared/scripts/learnings-lane/config.py",
     "claude-code-shared/scripts/shared/smoke-test.py",
 ]
 
@@ -158,3 +159,24 @@ def test_lane_entries_listed_and_watcher_placeholder_gone():
     assert (("claude-code-shared/scripts/learnings-lane/", False)) in entries()
     assert (("claude-code-shared/scripts/shared/smoke-test.py", False)) in entries()
     assert not any("learnings-watcher" in p for p in listed)
+
+
+SAFETY_LAYER_PATHS = [
+    "claude-code-shared/scripts/pr-revise-watcher/worker_guard.py",
+    "claude-code-shared/scripts/pr-revise-watcher/switch.py",
+    "claude-code-shared/scripts/pr-revise-watcher/safety_monitor.py",
+    "claude-code-shared/hooks/pr-revise-worker-guard.sh",
+    "claude-code-shared/contracts/pr-revise-safety-thresholds.json",
+    "claude-code-shared/contracts/pr-revise-safety-thresholds-schema.json",
+    "claude-code-shared/scripts/egress/wall-check.sh",
+    ".scripts/gxpush",
+]
+
+
+@pytest.mark.parametrize("path", SAFETY_LAYER_PATHS)
+def test_safety_layer_path_is_protected(path):
+    r = run(path)
+    assert r.returncode == 1
+    assert r.stdout.splitlines()[0] == "needs-human-review"
+    assert path in r.stdout
+    assert (REPO / path).exists()

@@ -112,6 +112,42 @@ out="$(bash "$RUNNER" "$TMP/exactpass" 2>/dev/null)"; rc=$?
 check "passing tree stdout is exactly the PASS lines and summary" "$([[ "$out" == "$expected_pass" ]] && echo 1 || echo 0)"
 check "passing tree exits 0" "$([[ $rc -eq 0 ]] && echo 1 || echo 0)"
 
+# --- RUN_ALL_TESTS_JOBS ---
+echo "== RUN_ALL_TESTS_JOBS: same output as a serial run =="
+out="$(RUN_ALL_TESTS_JOBS=3 bash "$RUNNER" "$TMP/exact" 2>/dev/null)"; rc=$?
+check "parallel failing tree stdout matches serial" "$([[ "$out" == "$expected_exact" ]] && echo 1 || echo 0)"
+check "parallel failing tree exits 1" "$([[ $rc -eq 1 ]] && echo 1 || echo 0)"
+out="$(RUN_ALL_TESTS_JOBS=3 bash "$RUNNER" "$TMP/exactpass" 2>/dev/null)"; rc=$?
+check "parallel passing tree stdout matches serial" "$([[ "$out" == "$expected_pass" ]] && echo 1 || echo 0)"
+check "parallel passing tree exits 0" "$([[ $rc -eq 0 ]] && echo 1 || echo 0)"
+err="$(RUN_ALL_TESTS_JOBS=3 bash "$RUNNER" "$TMP/exact" 2>&1 >/dev/null)"
+check "parallel failure prints its tail to stderr" "$([[ "$err" == *"failed .scripts/tests/test-b-bad.sh"* ]] && echo 1 || echo 0)"
+mkdir -p "$TMP/parempty"
+out="$(RUN_ALL_TESTS_JOBS=3 bash "$RUNNER" "$TMP/parempty" 2>/dev/null)"; rc=$?
+check "parallel empty tree exits 0" "$([[ $rc -eq 0 ]] && echo 1 || echo 0)"
+
+# --- RUN_ALL_TESTS_TIMINGS ---
+echo "== RUN_ALL_TESTS_TIMINGS: one line per file, stdout unchanged =="
+T1="$TMP/timings-serial.tsv"; T3="$TMP/timings-parallel.tsv"
+out="$(RUN_ALL_TESTS_TIMINGS="$T1" bash "$RUNNER" "$TMP/exact" 2>/dev/null)"; rc=$?
+check "serial stdout unchanged with timings set" "$([[ "$out" == "$expected_exact" ]] && echo 1 || echo 0)"
+check "serial exit code unchanged with timings set" "$([[ $rc -eq 1 ]] && echo 1 || echo 0)"
+expected_files=$'.scripts/tests/test-a-ok.sh\n.scripts/tests/test-b-bad.sh\nclaude-code-shared/scripts/tests/test-c-ok.sh'
+check "serial timings list every file in run order" "$([[ "$(cut -f2 "$T1" 2>/dev/null)" == "$expected_files" ]] && echo 1 || echo 0)"
+check "serial timings are whole seconds" "$([[ -z "$(cut -f1 "$T1" 2>/dev/null | grep -vE '^[0-9]+$')" && -s "$T1" ]] && echo 1 || echo 0)"
+RUN_ALL_TESTS_JOBS=3 RUN_ALL_TESTS_TIMINGS="$T3" bash "$RUNNER" "$TMP/exact" >/dev/null 2>&1
+check "parallel timings list every file in run order" "$([[ "$(cut -f2 "$T3" 2>/dev/null)" == "$expected_files" ]] && echo 1 || echo 0)"
+check "parallel timings are whole seconds" "$([[ -z "$(cut -f1 "$T3" 2>/dev/null | grep -vE '^[0-9]+$')" && -s "$T3" ]] && echo 1 || echo 0)"
+RUN_ALL_TESTS_TIMINGS="$T1" bash "$RUNNER" "$TMP/exact" >/dev/null 2>&1
+check "a second run replaces the timings file" "$([[ "$(wc -l <"$T1" | tr -d ' ')" == "3" ]] && echo 1 || echo 0)"
+mkdir -p "$TMP/nested/.scripts/tests"
+printf '#!/bin/bash\nprintf "%%s" "${RUN_ALL_TESTS_TIMINGS:-unset}" > "%s/nested.env"\n' "$TMP" > "$TMP/nested/.scripts/tests/test-n.sh"
+RUN_ALL_TESTS_TIMINGS="$TMP/timings-nested.tsv" bash "$RUNNER" "$TMP/nested" >/dev/null 2>&1
+check "test files do not inherit the timings path" "$([[ "$(cat "$TMP/nested.env" 2>/dev/null)" == "unset" ]] && echo 1 || echo 0)"
+out="$(RUN_ALL_TESTS_TIMINGS="$TMP/no-such-dir/x/t.tsv" bash "$RUNNER" "$TMP/exactpass" 2>/dev/null)"; rc=$?
+check "unwritable timings path leaves stdout unchanged" "$([[ "$out" == "$expected_pass" ]] && echo 1 || echo 0)"
+check "unwritable timings path leaves exit code unchanged" "$([[ $rc -eq 0 ]] && echo 1 || echo 0)"
+
 # --- RUN_ALL_TESTS_JSON ---
 echo "== RUN_ALL_TESTS_JSON: results file =="
 J="$TMP/results.json"

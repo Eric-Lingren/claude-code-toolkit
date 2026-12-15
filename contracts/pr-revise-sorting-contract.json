@@ -1,0 +1,8 @@
+{
+  "agent": "pr-revise-sorting",
+  "description": "Grader contract (agent-eval grade.py shape) for the pr-revise sorting rerun: the pile assigned from re-answered facts must equal the pile the user's decision implies (case.expected.pile).",
+  "checks": [
+    {"id": "pile_matches_user", "type": "verdict_equals", "field": "pile", "expected_from": "case",
+     "source": {"file": "claude-code-shared/scripts/pr-revise-watcher/benchmark.py", "note": "expected_pile()"}}
+  ]
+}

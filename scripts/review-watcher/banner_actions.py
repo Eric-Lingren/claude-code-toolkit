@@ -8,7 +8,7 @@ blocks until the user acts or ALERT_TIMEOUT_SECONDS pass. Recent macOS puts the
 actions under an "Options" menu: one entry per ACTIONS label, plus "Later" (the
 close label). A click on the body runs CLICK_ACTION.
 
-  open   queue an open request (open_requests.add) for the Review Watcher pane,
+  open   queue an open request (open_requests.add) for the Review Queue pane,
          which runs review-open, and bring cmux forward
 
 Later, close (x) and timeout do nothing; the reminder still fires on its own

@@ -29,9 +29,20 @@ block() {
   exit 2
 }
 
+# Exemption: Linear MCP prepare_file_upload signed PUT. Exactly one curl, -X PUT,
+# and every URL in the command is Linear's upload bucket. Skips check 1 only.
+LINEAR_UPLOAD='https://storage\.googleapis\.com/uploads\.linear\.app/'
+LINEAR_PUT=0
+if [ "$(printf '%s' "$CMD" | grep -oiE '(^|[[:space:];&|(])(curl|wget)[[:space:]]' | wc -l)" -eq 1 ] \
+  && printf '%s' "$CMD" | grep -qE -- '-X[[:space:]]+PUT[[:space:]]' \
+  && printf '%s' "$CMD" | grep -qE "$LINEAR_UPLOAD" \
+  && ! printf '%s' "$CMD" | grep -oiE "https?://[^[:space:]'\"]+" | grep -vqE "^$LINEAR_UPLOAD"; then
+  LINEAR_PUT=1
+fi
+
 # 1. curl/wget shipping a LOCAL FILE out (the @file body, multipart upload, or
 #    upload flags). Plain GETs and inline `-d '{...}'` API calls are NOT matched.
-if printf '%s' "$CMD" | grep -iqE '(^|[[:space:];&|(])(curl|wget)[[:space:]]'; then
+if [ "$LINEAR_PUT" -eq 0 ] && printf '%s' "$CMD" | grep -iqE '(^|[[:space:];&|(])(curl|wget)[[:space:]]'; then
   # request body sourced from a file: -d @file, --data-binary @file, etc.
   printf '%s' "$CMD" | grep -iqE -- "(-d|--data|--data-binary|--data-ascii|--data-urlencode|--data-raw)[[:space:]]*['\"]?@" \
     && block "curl POST body read from a local file (@file)"

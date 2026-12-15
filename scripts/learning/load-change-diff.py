@@ -46,6 +46,7 @@ SHA_RE = re.compile(r"[0-9a-f]{40}")
 # Per-call limit on the git calls in load_change_diff, so a stuck git cannot hold up a learning.
 GIT_TIMEOUT_SECONDS = 10
 HUNK_START_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+HUNK_HEADER_RE = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 
 
 def _records():
@@ -66,18 +67,63 @@ def _norm_section(section):
     return normalize_section(section)
 
 
-def _split_hunks(diff_text):
-    """(file header text, [hunk text, ...]) from a unified diff of one file."""
-    header, hunks, current = [], [], None
+def _range_header(start, count):
+    """git's "start[,count]" form; an empty range starts at the line before the gap.
+
+    The line before the gap is never below 0: a side that is empty in the whole file (a new file's
+    old side, an emptied file's new side) already has start 0 in the source @@ header.
+    """
+    if count == 0:
+        start = max(start - 1, 0)
+    return str(start) if count == 1 else f"{start},{count}"
+
+
+def _zero_context_hunks(diff_text):
+    """(file header text, [-U0 hunk text, ...]) derived from the @@ headers of one default-context diff.
+
+    Each run of changed lines inside a hunk becomes one hunk with its own @@ range, so the
+    section check needs no second `git diff -U0` over the same commit range.
+    """
+    header, hunks = [], []
+    run = None  # [old_start, old_count, new_start, new_count, lines]
+    old_no = new_no = 0
+    in_hunk = False
+
+    def close():
+        nonlocal run
+        if run:
+            old_start, old_count, new_start, new_count, lines = run
+            head = f"@@ -{_range_header(old_start, old_count)} +{_range_header(new_start, new_count)} @@\n"
+            hunks.append(head + "".join(lines))
+        run = None
+
     for line in re.findall(r"[^\n]*\n|[^\n]+", diff_text):
-        if HUNK_START_RE.match(line):
-            current = [line]
-            hunks.append(current)
-        elif current is None:
+        hunk_match = HUNK_HEADER_RE.match(line)
+        if hunk_match:
+            close()
+            in_hunk = True
+            old_no, new_no = int(hunk_match.group(1)), int(hunk_match.group(2))
+        elif not in_hunk:
             header.append(line)
-        else:
-            current.append(line)
-    return "".join(header), ["".join(h) for h in hunks]
+        elif line[:1] in ("-", "+"):
+            if run is None:
+                run = [old_no, 0, new_no, 0, []]
+            if line[0] == "-":
+                run[1] += 1
+                old_no += 1
+            else:
+                run[3] += 1
+                new_no += 1
+            run[4].append(line)
+        elif line.startswith("\\"):  # "\ No newline at end of file" belongs to the line before it
+            if run is not None:
+                run[4].append(line)
+        else:  # context line
+            close()
+            old_no += 1
+            new_no += 1
+    close()
+    return "".join(header), hunks
 
 
 def _hunk_in_section(hunk, by_line, section):
@@ -86,9 +132,9 @@ def _hunk_in_section(hunk, by_line, section):
     count = int(m.group(2)) if m.group(2) is not None else 1
     last = len(by_line) - 1
     lines = range(start, start + count) if count > 0 else [start]
-    for n in lines:
-        n = min(max(n, 0), last)
-        heading = by_line[n] if n >= 1 else None
+    for line_no in lines:
+        line_no = min(max(line_no, 0), last)
+        heading = by_line[line_no] if line_no >= 1 else None
         if _norm_section(heading) == section:
             return True
     return False
@@ -116,7 +162,6 @@ def load_change_diff(change, path, section, repo):
     try:
         t = GIT_TIMEOUT_SECONDS
         diff = rec.git(repo, "diff", "--no-renames", base, merged, "--", full, timeout=t).stdout
-        zero = rec.git(repo, "diff", "-U0", "--no-renames", base, merged, "--", full, timeout=t).stdout
         shown = rec.git(repo, "show", f"{merged}:{full}", check=False, timeout=t)
     except Exception as e:  # CalledProcessError, TimeoutExpired, OSError
         raise ValueError(f"could not load diff {base[:12]}..{merged[:12]} for {full}: {e}") from e
@@ -126,7 +171,7 @@ def load_change_diff(change, path, section, repo):
     section_diff = ""
     if shown.returncode == 0:
         by_line = rec.heading_map(shown.stdout)
-        header, hunks = _split_hunks(zero)
+        header, hunks = _zero_context_hunks(diff)
         picked = [h for h in hunks if _hunk_in_section(h, by_line, section)]
         if picked:
             section_diff = header + "".join(picked)

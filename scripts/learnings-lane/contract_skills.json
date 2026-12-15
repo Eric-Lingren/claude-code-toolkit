@@ -1,0 +1,7 @@
+{
+  "_note": "Eligible skills whose output is a contract format. Schema paths are relative to claude-code-shared/. Each gets a scripted json_schema check under the validity kind. Other eligible skills only read or mention these contracts; they do not produce one as their output.",
+  "skills": {
+    "to-seed": "contracts/seed-schema.json",
+    "to-tasks": "contracts/task-schema.json"
+  }
+}

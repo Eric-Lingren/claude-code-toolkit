@@ -9,7 +9,8 @@
 #                embed full content verbatim, then remove originals.
 #
 # Archive set (bundled then removed):  docs/seeds/, docs/prd/, docs/tasks/, docs/handoffs/
-# Delete set (removed, not archived):  docs/browser-checks/, docs/tasks/.logs/, docs/offload-output/
+# Delete set (removed, not archived):  docs/browser-checks/, docs/tasks/.logs/, docs/tasks/.sprout/,
+#                                      docs/offload-output/
 # Untouched:                           docs/adr/, docs/prototype/, docs/standups/
 #
 # Never runs git. Never edits .gitignore. Deletion uses explicit rm per path:
@@ -19,10 +20,11 @@
 set -euo pipefail
 
 ARCHIVE_DIRS="docs/seeds docs/prd docs/tasks docs/handoffs"
-DELETE_DIRS="docs/browser-checks docs/tasks/.logs docs/offload-output"
+DELETE_DIRS="docs/browser-checks docs/tasks/.logs docs/tasks/.sprout docs/offload-output"
 DIRS="$ARCHIVE_DIRS $DELETE_DIRS"
 
 list_dir() {
+  [ -d "$1" ] || return 0  # find on a missing dir exits 1, which set -e treats as fatal
   case "$1" in
     docs/seeds)          find docs/seeds          -maxdepth 1 -type f              2>/dev/null ;;
     docs/prd)            find docs/prd            -maxdepth 1 -type f              2>/dev/null ;;
@@ -31,6 +33,7 @@ list_dir() {
     docs/browser-checks) find docs/browser-checks -maxdepth 1 -type f             2>/dev/null ;;
     docs/offload-output) find docs/offload-output -maxdepth 1 -type f             2>/dev/null ;;
     docs/tasks/.logs)    find docs/tasks/.logs    -type f                        2>/dev/null ;;
+    docs/tasks/.sprout)  find docs/tasks/.sprout  -maxdepth 1 -type f             2>/dev/null ;;
   esac
 }
 
@@ -81,7 +84,7 @@ $files
 EOF
   done
   find docs/tasks/.logs -mindepth 1 -type d -empty -delete 2>/dev/null || true
-  rmdir docs/tasks/.logs docs/seeds docs/prd docs/tasks docs/handoffs docs/browser-checks docs/offload-output docs 2>/dev/null || true
+  rmdir docs/tasks/.logs docs/tasks/.sprout docs/seeds docs/prd docs/tasks docs/handoffs docs/browser-checks docs/offload-output docs 2>/dev/null || true
   printf "Deleted %d files.\n" "$total"
 }
 
@@ -101,7 +104,7 @@ do_delete_files() {
     fi
   done
   find docs/tasks/.logs -mindepth 1 -type d -empty -delete 2>/dev/null || true
-  rmdir docs/tasks/.logs docs/seeds docs/prd docs/tasks docs/handoffs docs/browser-checks docs/offload-output docs 2>/dev/null || true
+  rmdir docs/tasks/.logs docs/tasks/.sprout docs/seeds docs/prd docs/tasks docs/handoffs docs/browser-checks docs/offload-output docs 2>/dev/null || true
   printf "Deleted %d files.\n" "$total"
 }
 

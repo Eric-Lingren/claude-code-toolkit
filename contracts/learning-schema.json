@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "learning-schema",
   "title": "Learning Entry v2",
-  "description": "A single learning entry (self or attribution) appended by log-learning.py. schema_version, id, timestamp, dotfiles_sha, dotfiles_dirty, session_id, skills_run and attribution_tag are injected server-side; callers must not supply them.",
+  "description": "A single learning entry (self or attribution) appended by log-learning.py. schema_version, id, timestamp, dotfiles_sha, dotfiles_base_sha, dotfiles_dirty, session_id, skills_run and attribution_tag are injected server-side; callers must not supply them.",
   "type": "object",
   "required": [
     "schema_version",
@@ -23,8 +23,8 @@
   "properties": {
     "schema_version": {
       "type": "string",
-      "const": "2",
-      "description": "Always '2'. Injected by log-learning.py."
+      "enum": ["2", "3"],
+      "description": "'2' on every row log-learning.py appends. '3' once update-learning.py writes the requirements ledger onto the row (a row with requirements must be '3'). Both stay valid, so old rows need no migration."
     },
     "id": {
       "type": "string",
@@ -122,6 +122,11 @@
       },
       "description": "Provenance chain pointers (attribution records only)."
     },
+    "correction_kind": {
+      "type": "string",
+      "enum": ["grounding", "accuracy", "completeness", "coherence", "scope", "clarity", "validity", "process", "unsorted"],
+      "description": "Kind of correction: a key of 'kinds' in scripts/learnings-lane/correction_kinds.json, or 'unsorted' when none fits. log-learning.py requires it on every new row. Not in 'required' so rows logged before this field existed stay valid."
+    },
     "confidence": {
       "type": "string",
       "enum": ["confirmed", "candidate"],
@@ -130,15 +135,44 @@
     "status": {
       "type": "string",
       "anyOf": [
-        {"enum": ["captured", "applied", "stale", "invalid", "rejected"]},
+        {"enum": ["captured", "applied", "stale", "invalid", "rejected", "needs-human-review"]},
         {"pattern": "^clustered:[1-9][0-9]*$"}
       ],
-      "description": "Lifecycle state. Optional; set by improve-skill-benchmarks when fix is applied. 'stale' = superseded by newer learning; 'invalid' = grounding failed or entry is incorrect; 'rejected' = the fix PR was closed unmerged by the user (requires 'reason'; never re-proposed); 'clustered:<issue#>' = pulled into a cluster tracked by that GitHub issue number and excluded from per-skill runs until it resolves."
+      "description": "Lifecycle state. Optional; set by improve-skill-benchmarks when fix is applied. 'stale' = superseded by newer learning; 'invalid' = grounding failed or entry is incorrect; 'rejected' = the fix PR was closed unmerged by the user (requires 'reason'; never re-proposed); 'needs-human-review' = automated runs gave up on this learning and a person must look; excluded from fix batches like any non-captured status; 'clustered:<issue#>' = pulled into a cluster tracked by that GitHub issue number and excluded from per-skill runs until it resolves."
+    },
+    "requirements": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["requirement_id", "text", "source_quote"],
+        "additionalProperties": false,
+        "properties": {
+          "requirement_id": {"type": "string", "minLength": 1, "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$", "description": "Stable id, unique within the row (for example R1). Never renumbered once written."},
+          "text": {"type": "string", "minLength": 1, "description": "The requirement, stated as a checkable rule."},
+          "source_quote": {"type": "string", "minLength": 1, "description": "Verbatim excerpt of the fix or lesson that the requirement was drawn from."}
+        }
+      },
+      "description": "Optional. Requirement ledger split out of the row's fix or lesson. Written once by update-learning.py (overwrite needs --force-requirements). Requires requirements_source and schema_version '3'."
+    },
+    "requirements_source": {
+      "type": "string",
+      "enum": ["fix", "lesson"],
+      "description": "Optional. Which field of the row the requirements were split from. Required when requirements is present."
     },
     "merged_sha": {
       "type": "string",
       "pattern": "^[0-9a-f]{7,40}$",
       "description": "Optional. Commit SHA (7-40 lowercase hex) at which the fix for this learning merged. Set on 'applied' rows by the lane write-back."
+    },
+    "pr_url": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional. URL of the lane PR this learning was resolved by (merged or closed). Set by the lane write-back; backfilled from Learning-Ids trailers on older rows. Lane health rates count per pr_url."
+    },
+    "pr_process_close": {
+      "type": "boolean",
+      "description": "Optional. True when the PR at pr_url was closed for a process reason (e.g. a test close), not on the merits. Such PRs are excluded from the lane merge, rejected and changes-requested rates."
     },
     "reason": {
       "type": "string",
@@ -146,12 +180,16 @@
       "description": "Optional. The user's close comment explaining why the fix was rejected. Required when status is 'rejected'."
     },
     "dotfiles_sha": {
-      "type": ["string", "null"],
-      "description": "HEAD of the dotfiles repo when the entry was logged. Injected by log-learning.py; null if the repo state could not be read. Absent on rows logged before this field existed."
+      "type": "string",
+      "description": "HEAD of the dotfiles repo when the entry was logged. Injected by log-learning.py, which writes nothing if it cannot be read. Absent on rows logged before this field existed."
+    },
+    "dotfiles_base_sha": {
+      "type": "string",
+      "description": "Latest commit shared with main when the entry was logged: merge-base of HEAD and origin/main, or of HEAD and main when there is no origin/main. Injected by log-learning.py, which writes nothing if it cannot be read. Absent on rows logged before this field existed."
     },
     "dotfiles_dirty": {
       "type": ["boolean", "null"],
-      "description": "True when the dotfiles working tree had uncommitted changes when the entry was logged. Injected by log-learning.py; null if the repo state could not be read."
+      "description": "True when the dotfiles working tree had uncommitted changes when the entry was logged. Injected by log-learning.py; null only on older rows logged when the repo state could not be read."
     },
     "session_id": {
       "type": ["string", "null"],
@@ -161,6 +199,24 @@
       "type": "array",
       "items": {"type": "string", "minLength": 1},
       "description": "Skill names invoked in the session, in first-use order, extracted from the transcript at log time. Injected by log-learning.py only when --transcript-path is passed (attribution records); empty when the session invoked none. Absent on rows logged before this field existed and on self rows. Not backfilled."
+    },
+    "applied_quote": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200,
+      "pattern": "\\S",
+      "not": {"pattern": "[\\r\\n]"},
+      "description": "Optional. A short single-line verbatim quote of the text the interactive /improve-skill-learnings run added to the target file when it applied this learning. Written by update-learning.py --applied-quote at apply time so write-back can check the quote against the file at the merged sha. At most 200 characters, no line break, not blank."
+    },
+    "applied_at": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$",
+      "description": "Optional. ISO 8601 UTC time the learning moved to 'applied'. Stamped by the interactive /improve-skill-learnings apply step through update-learning.py --applied-at. Absent on rows applied before this field existed (legacy rows stay applied and are never backfilled)."
+    },
+    "triaged_at": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$",
+      "description": "Optional. ISO 8601 UTC time the validator last triaged the learning when its target was picked in /improve-skill-learnings. Stamped through update-learning.py --triaged-at after the user answers y. A row triaged in the last 30 days is skipped by the next triage; an older one is triaged again. Absent on rows never triaged."
     },
     "escape_point": {
       "type": "object",
@@ -203,6 +259,13 @@
   },
   "allOf": [
     {
+      "if": {"required": ["requirements"]},
+      "then": {
+        "required": ["requirements_source"],
+        "properties": {"schema_version": {"const": "3"}}
+      }
+    },
+    {
       "if": {
         "properties": {"status": {"const": "rejected"}},
         "required": ["status"]
@@ -232,7 +295,8 @@
           "quote": "Bash tool returned 'command not found: jq'"
         }
       ],
-      "confidence": "confirmed"
+      "confidence": "confirmed",
+      "correction_kind": "unsorted"
     },
     {
       "schema_version": "2",
@@ -259,7 +323,8 @@
         "seed": "docs/seeds/20260605-foo.json",
         "branch": "feat/bar"
       },
-      "confidence": "candidate"
+      "confidence": "candidate",
+      "correction_kind": "unsorted"
     }
   ]
 }

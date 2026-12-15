@@ -196,10 +196,10 @@ def test_library_read_returns_events_in_order(home, monkeypatch):
     monkeypatch.setenv("REVIEW_WATCHER_HOME", str(home))
     append(home, "request_seen", "--request-id", "r1", ts=T0)
     append(home, "review_started", "--request-id", "r1", ts=T0)
-    monkeypatch.syspath_prepend(str(WATCHER))
-    import events
-    assert [e["type"] for e in events.read(str(pathlib.Path(home) / "events.jsonl"))] == [
-        "request_seen", "review_started"]
+    from review_watcher_modules import review_watcher_modules
+    with review_watcher_modules("events") as (events,):
+        assert [e["type"] for e in events.read(str(pathlib.Path(home) / "events.jsonl"))] == [
+            "request_seen", "review_started"]
 
 
 # --- single config block -----------------------------------------------------
@@ -209,9 +209,9 @@ def test_config_show_exposes_limits_and_paths():
     cfg = json.loads(subprocess.run(
         [sys.executable, str(CONFIG), "show"], capture_output=True, text=True, check=True
     ).stdout)
-    assert cfg["CHECK_INTERVAL_MINUTES"] == 10
+    assert cfg["CHECK_INTERVAL_MINUTES"] == 5
     assert cfg["MAX_CONCURRENT_REVIEWS"] == 2
-    assert cfg["REVIEW_TIMEOUT_MINUTES"] == 45
+    assert cfg["REVIEW_TIMEOUT_MINUTES"] == 30
     assert cfg["ACTIVE_WINDOW_START"] == "08:50" and cfg["ACTIVE_WINDOW_END"] == "18:00"
     assert cfg["TIMEZONE"] == "America/Los_Angeles"
     assert os.path.isabs(cfg["CLAUDE_BIN"]) and cfg["CLAUDE_BIN"].endswith("/.local/bin/claude")
@@ -232,3 +232,12 @@ def test_no_constants_duplicated_outside_config():
 def test_event_log_path_follows_config_home(home):
     out = run(home, "log-path").strip()
     assert out == str(pathlib.Path(home) / "events.jsonl")
+
+
+def test_state_accepts_z_suffixed_timestamps(home):
+    # datetime.fromisoformat rejects a trailing "Z" before Python 3.11; the system python3 is 3.9
+    # and GitHub timestamps use "Z". Regression for the watcher tests that failed on 3.9 only.
+    append(home, "request_seen", "--request-id", "r1", ts="2026-11-04T17:00:00Z")
+    entries = state(home, now="2026-11-04T18:00:00Z")
+    assert len(entries) == 1
+    assert entries[0]["request_id"] == "r1"

@@ -14,6 +14,8 @@
                              and start the watcher job now (launchctl kickstart).
                              Outside office hours it keeps the watcher on for
                              MANUAL_RUN_MINUTES (manual_window.py) so the run starts.
+  reviews.py dismiss N       take PR N out of the queue (dismissed, reason manual), for a
+                             review no longer needed. A running review is refused.
 
 A row: index, repo, pr, request_id, title, wait_office_minutes, session_id, cwd.
 Ready means state ready or reminded. Queue state comes from events.py; session
@@ -147,6 +149,27 @@ def rerun(pr):
     return 0
 
 
+DISMISSABLE = ("queued",) + READY_STATES + ("approved",)
+
+
+def dismiss(pr):
+    """Retire every queued, ready or opened review of the PR. The watcher removes its
+    detached run worktree on the next tick."""
+    mine = [e for e in events.reduce_events(events.read()) if e["pr"] == pr]
+    if any(e["state"] == "running" for e in mine):
+        print(f"review-dismiss: PR {pr} is running; wait for it to finish", file=sys.stderr)
+        return 1
+    todo = [e for e in mine if e["state"] in DISMISSABLE]
+    if not todo:
+        print(f"review-dismiss: no queued or ready review for PR {pr}", file=sys.stderr)
+        return 1
+    for e in todo:
+        events.append("dismissed", e["repo"], e["pr"], e["request_id"],
+                      data={"reason": "manual"})
+    print(f"Dismissed {todo[0]['repo']}#{pr}. It is out of the queue.")
+    return 0
+
+
 def fmt_wait(minutes):
     return f"{minutes // 60}h{minutes % 60:02d}m" if minutes >= 60 else f"{minutes}m"
 
@@ -155,11 +178,11 @@ def help_text():
     hm = lambda t: t.strftime("%H:%M")
     return f"""PR review watcher
 
-Every {config.CHECK_INTERVAL_MINUTES}m in office hours ({hm(config.OFFICE_HOURS_START)}-{hm(config.OFFICE_HOURS_END)}, weekdays) the watcher looks for
+Every {config.CHECK_INTERVAL_MINUTES}m during office hours ({hm(config.OFFICE_HOURS_START)}-{hm(config.OFFICE_HOURS_END)}, weekdays) the watcher looks for
 PRs that request your review and runs /pr-code-review on each one headless.
 Nothing is posted to GitHub until you open the review and approve posting.
 
-Queue states (Review Watcher pane):
+Queue states (🦉 Review Queue pane):
   queued    waiting for a free slot (max {config.MAX_CONCURRENT_REVIEWS} at once). Wait.
   running   Claude is reviewing it now (timeout {config.REVIEW_TIMEOUT_MINUTES}m). Wait.
   ready     findings are ready. A banner fires and the pill shows "<n> ready".
@@ -167,21 +190,26 @@ Queue states (Review Watcher pane):
   reminded  still ready after {config.REMINDER_AFTER_OFFICE_MINUTES} office minutes, one reminder sent.
             Run review-open.
   failed    the run failed. A banner names the reason.
-  dismissed retired by review-rerun (not shown).
+  dismissed retired by review-dismiss, review-rerun, or the PR merging or closing
+            (not shown).
 
 Commands:
   reviews            list ready reviews, oldest first
   review-open        open the oldest ready review's Claude session in its own workspace
                      (the PR branch's wt worktree with split panes, when it has one)
-  review-open <PR>   same, for that PR number
-  review-restore <PR>  put a review you opened back in the ready list
-  review-rerun <PR>  review that PR again from scratch with the current setup
+  review-open <pr#>     same, for that PR number
+  review-restore <pr#>  put a review you opened back in the ready list
+  review-rerun <pr#>    review that PR again from scratch with the current setup
                      (after hours too: the watcher stays on {config.MANUAL_RUN_MINUTES}m for it)
-  review-pane        recreate or re-pin the Review Watcher workspace
-  review-queue       restart the live queue view in this terminal
+  review-dismiss <pr#>  take that PR out of the queue when the review is no longer needed
+  review-queue          open, or re-pin, the Review Queue workspace
+  review-queue-restart  restart the live queue view in this terminal
   review-help        this help
 
-review-open, review-restore, review-rerun and review-help also work typed in the watcher pane.
+review-open, review-restore, review-rerun, review-dismiss, review-queue-restart and review-help
+also work typed in the Review Queue pane. Shortcuts there: Enter opens the oldest ready review. A ready row's number
+(1-9) then Enter opens that one. x and a row number (x1) dismisses that one. ? shows this help.
+A merged or closed PR leaves the queue on its own at the next watcher check.
 In the opened session, read the findings, then tell Claude to post them (or not).
 Posting still asks for approval."""
 
@@ -229,11 +257,11 @@ def main(argv=None):
     if cmd == "help":
         print(help_text())
         return 0
-    if cmd in ("restore", "rerun") and len(argv) == 2 and argv[1].lstrip("#").isdigit():
+    if cmd in ("restore", "rerun", "dismiss") and len(argv) == 2 and argv[1].lstrip("#").isdigit():
         pr = int(argv[1].lstrip("#"))
-        return restore(pr) if cmd == "restore" else rerun(pr)
+        return {"restore": restore, "rerun": rerun, "dismiss": dismiss}[cmd](pr)
     print("usage: reviews.py list|show|pick SELECTION|pick --pr N|config|help"
-          "|restore N|rerun N", file=sys.stderr)
+          "|restore N|rerun N|dismiss N", file=sys.stderr)
     return 2
 
 

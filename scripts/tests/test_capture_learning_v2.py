@@ -1,5 +1,6 @@
 """Tests verifying capture-learning.md produces v2 records."""
 
+import json
 import pathlib
 import pytest
 
@@ -78,9 +79,18 @@ class TestEscapePointField:
         assert "optional" in window
 
     def test_section_may_be_null(self, content):
-        idx = content.index("escape_point")
-        window = content[idx: idx + 1200]
-        assert "null" in window
+        # The JSON example documents section as nullable, and the rule bullet
+        # for section says null is allowed. Each is checked on its own.
+        example_line = next(
+            line for line in content.splitlines()
+            if line.lstrip().startswith('"escape_point":'))
+        example = json.loads("{" + example_line.strip().rstrip(",") + "}")
+        assert set(example["escape_point"]) == {"path", "section"}
+        assert "null" in example["escape_point"]["section"]
+        section_rule = next(
+            line for line in content.splitlines()
+            if line.startswith("- `section`:"))
+        assert "`null`" in section_rule
 
 
 class TestGrounding:

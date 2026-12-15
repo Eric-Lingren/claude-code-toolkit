@@ -1,0 +1,42 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "pr-revise-decision-log-schema",
+  "title": "PrReviseDecisionLogRow",
+  "description": "One row of the pr-revise decision log (jsonl). Either a decision row (one per comment per run) or a dropped_but_needed row. Kept out of unified-learnings.jsonl. See pr-revise-decision-log-contract.md.",
+  "oneOf": [
+    { "$ref": "#/definitions/decision_row" },
+    { "$ref": "#/definitions/dropped_but_needed_row" }
+  ],
+  "definitions": {
+    "decision_row": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "pr", "round", "comment_id", "pile", "decision", "override", "rule_id", "rules_version", "timestamp"],
+      "properties": {
+        "kind": { "const": "decision" },
+        "pr": { "type": "string", "pattern": "^[^/\\s]+/[^#\\s]+#[0-9]+$" },
+        "round": { "type": "integer", "minimum": 1 },
+        "comment_id": { "type": "string", "minLength": 1 },
+        "comment": { "type": "string" },
+        "pile": { "type": "string", "enum": ["fix", "ask", "ignore"] },
+        "decision": { "type": "string", "enum": ["keep", "drop", "fix", "decline"] },
+        "override": { "type": "boolean" },
+        "rule_id": { "type": "string", "minLength": 1 },
+        "rules_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$" },
+        "timestamp": { "type": "string", "minLength": 1 }
+      }
+    },
+    "dropped_but_needed_row": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "pr", "comment_id", "of_comment_id", "timestamp"],
+      "properties": {
+        "kind": { "const": "dropped_but_needed" },
+        "pr": { "type": "string", "pattern": "^[^/\\s]+/[^#\\s]+#[0-9]+$" },
+        "comment_id": { "type": "string", "minLength": 1, "description": "The new, re-raised comment." },
+        "of_comment_id": { "type": "string", "minLength": 1, "description": "The earlier comment whose Fix was dropped or declined." },
+        "timestamp": { "type": "string", "minLength": 1 }
+      }
+    }
+  }
+}

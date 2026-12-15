@@ -1,13 +1,29 @@
-# protected_paths.txt: repo-root-relative paths whose change forces a needs-grill draft PR
+# protected_paths.txt: repo-root-relative paths whose change forces a needs-human-review draft PR
 # What: list of protected paths (umbrella decision 48), one pattern per line; trailing / = whole folder, else fnmatch glob where * crosses /
 # When: read by check-protected-paths.py; add new gate/dispatcher/writer paths here; "# anticipated" marks entries whose target does not exist yet (Phase 1/2 correct them)
 
 # dispatcher (anticipated)
 claude-code-shared/scripts/dispatch/   # anticipated
-# learnings lane control code, including the gate (lane_gate.py)
+# learnings lane code: write-back, validator and drafter stages, config
 claude-code-shared/scripts/learnings-lane/
+# improve-skill-learnings skill: applies learnings to skills, so unattended lane edits need human review
+claude-code-shared/skills/improve-skill-learnings/
 # review-watcher scripts
 claude-code-shared/scripts/review-watcher/
+# shared watcher core, extracted from review-watcher/ and kept protected with it
+claude-code-shared/scripts/watcher-core/
+# hours shared by every watcher config (kept out of the core)
+claude-code-shared/scripts/watcher-settings/
+# pr-revise watcher safety layer: worker guard, switch, monitor, guard hook, thresholds contract
+claude-code-shared/scripts/pr-revise-watcher/worker_guard.py
+claude-code-shared/scripts/pr-revise-watcher/switch.py
+claude-code-shared/scripts/pr-revise-watcher/safety_monitor.py
+claude-code-shared/hooks/pr-revise-worker-guard.sh
+claude-code-shared/contracts/pr-revise-safety-thresholds.json
+claude-code-shared/contracts/pr-revise-safety-thresholds-schema.json
+# egress scripts and the push wrapper
+claude-code-shared/scripts/egress/
+.scripts/gxpush
 # the gate
 run-all-tests.sh
 claude-code-shared/scripts/tests/*smoke*   # anticipated
@@ -19,6 +35,8 @@ claude-code-shared/scripts/learning/log-learning.py
 claude-code-shared/scripts/learning/update-learning.py
 claude-code-shared/scripts/learning/verify-anchors.py
 claude-code-shared/scripts/learning/*cluster*   # anticipated
+# pushes learnings straight to main (run by the post-merge hook)
+claude-code-shared/scripts/learning/learnings-push.py
 # settings.json hooks
 claude-code-shared/settings.json
 # repo policy
@@ -55,6 +73,38 @@ attribution/
 # git hooks and CI workflows
 .githooks/
 .github/workflows/
+# lane write surface (audited against everything the lane can write, push or run as a gate; the lane must not edit its own guard rails unattended)
+# lane config.py and the other lane scripts live under claude-code-shared/scripts/learnings-lane/ (listed above)
+# claude hooks (block-* guards, stop hook, settings-sync); settings.json (listed above) only wires them
+claude-code-shared/hooks/
+# launchd plists
+claude-code-shared/launchd/
+# learnings data the lane writes and pushes (unified-learnings.jsonl, lane-events.jsonl, lane-target-attempts.json, lesson-groups-filed.json, audit/); a lane PR must never edit it
+claude-code-shared/learnings/
+# the learning agents (split checker and the like)
+claude-code-shared/agents/learning/
+# alarm path: the lane tells a human through notify.sh and queues failures through pending.sh
+claude-code-shared/scripts/notify/
+claude-code-shared/scripts/idea/pending.sh
+# imported by lane_benchmark.default_find_change_id, run by pending.sh add on the failure-capture path
+claude-code-shared/scripts/shared/change_records_path.py
+claude-code-shared/scripts/idea/validate-idea.py
+# skill benchmark scorer behind the SCORE DROP signal, plus per-skill benchmark definitions
+claude-code-shared/skills/improve-skill-benchmarks/
+# the gate's tests: a lane edit that weakens them would pass its own gate
+claude-code-shared/scripts/tests/test_lane_*.py   # anticipated (glob covers future lane tests)
+claude-code-shared/scripts/tests/test_protected_paths.py
+claude-code-shared/scripts/tests/conftest.py
+# global agent rules
+.claude/CLAUDE.md
+# claude config the gate review and benchmark load from the lane checkout (settings, hooks, agents, commands, skills, MCP servers)
+.claude/settings.json   # anticipated
+.claude/settings.local.json
+.claude/hooks/   # anticipated
+.claude/agents/   # anticipated
+.claude/commands/   # anticipated
+.claude/skills/   # anticipated
+.mcp.json   # anticipated
 # this list and its checker
 claude-code-shared/scripts/protected-paths/protected_paths.txt
 claude-code-shared/scripts/protected-paths/check-protected-paths.py

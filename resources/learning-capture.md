@@ -1,7 +1,17 @@
 # Shared Learning Capture Block
 
-Run this at the end of the skill's terminal turn. Always spawn the agent. It
-decides whether anything is worth recording. Do not self-assess and skip.
+Run this at the end of the skill's terminal turn. Spawn the agent unless the
+clean-run gate in step 1 says the run is clean. Do not self-assess and skip.
+
+## 0. Benchmark switch
+
+```bash
+bash ~/.dotfiles/claude-code-shared/scripts/learning/capture-gate.sh
+```
+
+If it prints `skip` (a benchmark run), do nothing else in this file: do not
+resolve the transcript, do not spawn `capture-learning`, print no capture lines.
+Print the skill's closing suggestion and stop. If it prints `run`, continue.
 
 ## 1. Resolve the transcript path
 
@@ -10,6 +20,17 @@ bash ~/.dotfiles/claude-code-shared/scripts/learning/resolve-transcript-path.sh
 ```
 
 Pass the printed absolute path as `transcript_path` (pass `null` if it printed `null`).
+
+Then run the clean-run gate on that path:
+
+```bash
+python3 ~/.dotfiles/claude-code-shared/scripts/learning/clean-run-gate.py --transcript "<transcript_path>"
+```
+
+If it prints `clean` and you have no backtrack, instruction gap or redundant
+effort to report either, skip steps 2 and 4: print only the skill's closing
+suggestion and the marker line shown in step 3,
+with no "Capturing" line. If it prints `signals: ...`, continue.
 
 ## 2. Spawn `capture-learning` in the background
 
@@ -29,28 +50,6 @@ Prompt fields:
 
 Supplying `anchors` is the main speed lever. With them, the agent skips
 searching the transcript entirely.
-
-## 2b. Spawn `capture-idea` in the background
-
-In the same tool-call batch as step 2, spawn a second agent: `subagent_type:
-capture-idea`, `run_in_background: true`. Prompt fields: `transcript_path`
-(from step 1), `session` (current branch or session id), `cwd` (current
-directory). Never wait for it. It only queues candidates in capture-pending
-and never files anything. Corporate-source candidates are sealed by the agent.
-
-At skill end, after the closing suggestion and before the final marker lines,
-print the compact pending list as plain text, then the reply grammar. Skip
-both if the list is empty. Ignoring it never blocks.
-
-```bash
-bash ~/.dotfiles/claude-code-shared/scripts/capture/pending.sh list
-```
-
-```
-Pending captures (say "capture review" to act):
-<list output>
-Reply: y (file all) | 1,3 (file those, drop rest) | n (drop all) | e2 <change> | ?2
-```
 
 ## 3. Print the closing message
 

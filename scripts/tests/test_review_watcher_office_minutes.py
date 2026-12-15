@@ -6,9 +6,10 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 WATCHER = pathlib.Path(__file__).resolve().parents[1] / "review-watcher"
-sys.path.insert(0, str(WATCHER))
 
-import office_minutes  # noqa: E402
+from review_watcher_modules import load_review_watcher_modules  # noqa: E402
+
+(office_minutes,) = load_review_watcher_modules("office_minutes")
 
 PT = ZoneInfo("America/Los_Angeles")
 

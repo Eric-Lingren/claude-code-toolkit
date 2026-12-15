@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests for capture/setup-labels.sh. gh is stubbed via PATH shim; never touches the real repo.
 set -u
-SCRIPT="$(cd "$(dirname "$0")/.." && pwd)/capture/setup-labels.sh"
+SCRIPT="$(cd "$(dirname "$0")/.." && pwd)/idea/setup-labels.sh"
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/bin"
 cat > "$TMP/bin/gh" <<'SH'
@@ -45,11 +45,33 @@ out="$("$SCRIPT" --apply 2>&1)"; rc=$?
 { grep -q 'label create idea' "$GH_LOG" && grep -q 'label create fix' "$GH_LOG"; } \
   && pass "apply creates idea and fix" || fail "apply creates idea and fix"
 { grep -q 'label create learnings-lane' "$GH_LOG" && grep -q 'label create blocked' "$GH_LOG" \
-  && grep -q 'label create needs-grill' "$GH_LOG" && grep -q 'label create system-generated' "$GH_LOG"; } \
+  && grep -q 'label create needs-human-review' "$GH_LOG" && grep -q 'label create system-generated' "$GH_LOG"; } \
   && pass "apply creates lane labels" || fail "apply creates lane labels"
 { grep -q 'label delete bug' "$GH_LOG" && grep -q 'label delete wontfix' "$GH_LOG"; } \
   && pass "apply deletes unused defaults" || fail "apply deletes unused defaults"
 grep -q 'label delete triage' "$GH_LOG" && fail "apply never deletes triage" || pass "apply never deletes triage"
+
+reset
+out="$("$SCRIPT" 2>&1)"; rc=$?
+grep -q 'create label: changes-requested' <<<"$out" \
+  && pass "dry-run lists changes-requested to create" || fail "dry-run lists changes-requested to create"
+mutated && fail "dry-run changes-requested no mutating gh" || pass "dry-run changes-requested no mutating gh"
+
+reset
+out="$("$SCRIPT" --apply 2>&1)"; rc=$?
+grep -q 'label create changes-requested' "$GH_LOG" \
+  && pass "apply creates changes-requested when missing" || fail "apply creates changes-requested when missing"
+
+reset
+cp "$GH_LABELS" "$TMP/labels.orig"
+printf 'changes-requested\n' >> "$GH_LABELS"
+out="$("$SCRIPT" --apply 2>&1)"; rc=$?
+grep -q 'label create changes-requested' "$GH_LOG" \
+  && fail "apply does not recreate present changes-requested" || pass "apply does not recreate present changes-requested"
+out="$("$SCRIPT" 2>&1)"
+grep -q 'create label: changes-requested' <<<"$out" \
+  && fail "dry-run skips present changes-requested" || pass "dry-run skips present changes-requested"
+cp "$TMP/labels.orig" "$GH_LABELS"
 
 reset
 out="$("$SCRIPT" --apply --repo Eric-Lingren/SpawnedSapien 2>&1)"; rc=$?

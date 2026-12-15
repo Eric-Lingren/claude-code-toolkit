@@ -166,7 +166,8 @@ async function loadCases() {
   return readFileSync(join(EVAL_DIR, 'cases.legacy.jsonl'), 'utf8').split('\n').filter(Boolean).filter(l => !ONLY || ONLY.has(JSON.parse(l).id)).map(l => {
     const c = JSON.parse(l);
     // Same shape attribution-tracer sends (agents/learning/attribution-tracer.md Step 6).
-    c.prompt = `## Draft attribution record\n${JSON.stringify(c.record, null, 2)}`;
+    // The frozen records predate correction_kind, which log-learning.py requires on a write.
+    c.prompt = `## Draft attribution record\n${JSON.stringify({ ...c.record, correction_kind: c.record.correction_kind ?? 'unsorted' }, null, 2)}`;
     c.meta = { fixture: c.fixture, expected: c.expected };
     return c;
   });

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# check-protected-paths.py: emit a needs-grill verdict when changed paths touch protected_paths.txt
-# What: reads changed paths (args, or stdin lines as from git diff --name-only); prints "needs-grill" plus hits, or "ok"; exit 0 no hit, 1 hit, 2 error
+# check-protected-paths.py: emit a needs-human-review verdict when changed paths touch protected_paths.txt
+# What: reads changed paths (args, or stdin lines as from git diff --name-only); prints "needs-human-review" plus hits, or "ok"; exit 0 no hit, 1 hit, 2 error
 # When: run by the PR gate (wired in Phase 2) as: git diff --name-only <base> | check-protected-paths.py [--list FILE]
 import fnmatch
 import re
@@ -48,7 +48,7 @@ def main(argv):
     patterns = load_patterns(list_file)
     hits = [p for p in paths if is_protected(p, patterns)]
     if hits:
-        print("needs-grill")
+        print("needs-human-review")
         for h in hits:
             print(f"  {h}")
         return 1

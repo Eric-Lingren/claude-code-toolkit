@@ -23,7 +23,10 @@ Rules:
     surviving regression_of tag was already checked against the real diff, so
     it alerts for a skill with any number of runs (before/after rates may then
     be n/a).
-  - Suspects are changes whose touched_units name the skill, merged between the
+  - Suspects are changes whose touched_units name the skill with the unit kind
+    that fits it (a drift alert is for a skill: skill:<name>; a verified
+    regression uses the learning's improves_type, so agent:<name> for an agent
+    learning and never a same-named skill, agent or script), merged between the
     start of the before window and the end of the target week. For a verified
     regression the tagged change is always listed (marked), even outside that
     and even when the list is capped at MAX_SUSPECTS.
@@ -54,6 +57,7 @@ SHARED = os.path.normpath(os.path.join(HERE, "..", ".."))
 DEFAULT_LEARNINGS = os.path.join(SHARED, "learnings", "unified-learnings.jsonl")
 sys.path.insert(0, os.path.join(SHARED, "scripts", "shared"))
 from change_records_path import change_records_path  # noqa: E402
+from unit_kind import touches_unit  # noqa: E402
 
 DEFAULT_CHANGES = str(change_records_path())
 DEFAULT_NOTIFY = os.path.join(SHARED, "scripts", "notify", "notify.sh")
@@ -61,6 +65,7 @@ DEFAULT_REPO = "Eric-Lingren/dotfiles"
 
 THRESHOLD = 0.10  # absolute rate rise (corrections per run) that counts as drift
 MAX_SUSPECTS = 10
+NOTIFY_TIMEOUT_SECONDS = 30
 
 
 def _load_correction_rate():
@@ -127,15 +132,14 @@ def window_stats(learnings, run_counts, skill, weeks):
             "weeks": list(weeks)}
 
 
-def suspects_for(skill, changes, start, end, tagged_ref=None, default_repo=DEFAULT_REPO):
-    """Changes touching the skill, newest first, with links."""
+def suspects_for(skill, changes, start, end, tagged_ref=None, default_repo=DEFAULT_REPO,
+                 improves_type="skill"):
+    """Changes touching the skill's unit (kind from improves_type), newest first, with links."""
     found = []
     for rec in changes:
         merged = parse_ts(rec.get("merged_at"))
         is_tagged = tagged_ref is not None and rec.get("change_id") == tagged_ref
-        units = [u.split(":", 1)[1] for u in rec.get("touched_units") or []
-                 if isinstance(u, str) and ":" in u]
-        touches = skill in units
+        touches = touches_unit(rec.get("touched_units"), skill, improves_type)
         in_window = merged is not None and start <= merged < end
         if not (is_tagged or (touches and in_window)):
             continue
@@ -184,7 +188,10 @@ def _render(alert):
         head = (f"DRIFT ALERT: {skill} correction rate rose "
                 f"{before['rate']:.3f} -> {after['rate']:.3f} ({alert['week']})")
     else:
-        head = (f"VERIFIED REGRESSION: {skill} learning {alert['learning_id']} is "
+        ids = alert["learning_ids"]
+        noun = "learning" if len(ids) == 1 else "learnings"
+        verb = "is" if len(ids) == 1 else "are"
+        head = (f"VERIFIED REGRESSION: {skill} {noun} {', '.join(ids)} {verb} "
                 f"tagged regression_of {alert['ref']} ({alert['week']})")
     lines = [head,
              f"  before: {_fmt_rate(before)} [{', '.join(reversed(before['weeks']))}]",
@@ -226,6 +233,9 @@ def detect(learnings, run_counts, changes, week, threshold=THRESHOLD,
         alert["text"] = _render(alert)
         alerts.append(alert)
 
+    # One alert per (skill, unit kind, tagged change): several learnings tagged
+    # to the same change share one suspect list, so they share one alert.
+    groups = {}
     for row in learnings:
         tag = row.get("attribution_tag") or {}
         skill = row.get("improves")
@@ -233,15 +243,21 @@ def detect(learnings, run_counts, changes, week, threshold=THRESHOLD,
                 or not skill or CR.iso_week(row.get("timestamp")) != week
                 or skill not in rates):
             continue
+        key = (skill, row.get("improves_type"), tag["ref"])
+        groups.setdefault(key, []).append(row.get("id"))
+
+    for (skill, improves_type, ref), ids in groups.items():
         # No alarmable gate here: a verified tag alerts however few runs the
         # skill has. Only the rate-drift alert needs the run-count gate.
         after, before, start = stats_for(skill)
+        ids = [str(learning_id) for learning_id in ids if learning_id is not None] or ["unknown"]
         alert = {"kind": "verified_regression", "skill": skill, "week": week,
-                 "learning_id": row.get("id"), "ref": tag["ref"],
+                 "learning_id": ids[0], "learning_ids": ids, "ref": ref,
                  "before": before, "after": after,
                  "suspects": suspects_for(skill, changes, start, end,
-                                          tagged_ref=tag["ref"],
-                                          default_repo=default_repo)}
+                                          tagged_ref=ref,
+                                          default_repo=default_repo,
+                                          improves_type=improves_type)}
         alert["text"] = _render(alert)
         alerts.append(alert)
     return alerts
@@ -254,7 +270,8 @@ def deliver(alerts, notify_cmd):
     try:
         cmd = shlex.split(notify_cmd) + ["--title", title, "--message", message,
                                          "--group", "drift-alert"]
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+        proc = subprocess.run(cmd, capture_output=True, text=True,
+                              timeout=NOTIFY_TIMEOUT_SECONDS)
         if proc.returncode != 0:
             print(f"drift-alert: notify exited {proc.returncode}: "
                   f"{proc.stderr.strip()}", file=sys.stderr)

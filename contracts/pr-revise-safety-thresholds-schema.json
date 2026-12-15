@@ -1,0 +1,15 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "pr-revise-safety-thresholds-schema",
+  "title": "PrReviseSafetyThresholds",
+  "description": "Thresholds of the pr-revise safety monitor (scripts/pr-revise-watcher/safety_monitor.py). The one place these numbers live; the monitor has no flag or env path for them.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["dropped_but_needed_limit", "keep_rate_floor", "window", "min_reviewed"],
+  "properties": {
+    "dropped_but_needed_limit": { "type": "integer", "minimum": 1, "description": "Dropped-but-needed comments (per repo) that pause ignore_pile for that repo." },
+    "keep_rate_floor": { "type": "number", "exclusiveMinimum": 0, "maximum": 1, "description": "Keep rate below this pauses auto_fix for the repo. Keep rate = share of reviewed Fix items the user kept (keep or fix)." },
+    "window": { "type": "integer", "minimum": 1, "description": "Number of most recent reviewed Fix items per repo the keep rate is computed over." },
+    "min_reviewed": { "type": "integer", "minimum": 1, "description": "Reviewed Fix items needed before the keep rate is checked." }
+  }
+}

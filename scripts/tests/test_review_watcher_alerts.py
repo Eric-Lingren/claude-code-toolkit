@@ -85,8 +85,8 @@ class Rig:
             args += ["--data", json.dumps(data)]
         subprocess.run(args, env=self.env, capture_output=True, text=True, check=True)
 
-    def ready(self, n, rid, title=None):
-        self.event("request_seen", n, rid, SEEN, {"title": title or f"title {n}"})
+    def ready(self, n, rid, title=None, **data):
+        self.event("request_seen", n, rid, SEEN, {"title": title or f"title {n}", **data})
         self.event("review_ready", n, rid, READY)
 
     def tick(self, now=TICK1, **extra):
@@ -286,13 +286,22 @@ def test_failure_banner_stays_plain(rig, tmp_path):
 
 
 def test_open_requests_drop_stale_and_keep_order(rig, monkeypatch):
-    monkeypatch.syspath_prepend(str(WATCHER_DIR))
     monkeypatch.setenv("REVIEW_WATCHER_HOME", str(rig.home))
-    import importlib, config, open_requests
-    importlib.reload(config)
-    importlib.reload(open_requests)
+    from review_watcher_modules import review_watcher_modules
+    with review_watcher_modules("config", "open_requests") as (config, open_requests):
+        _open_requests_drop_stale_and_keep_order(rig, open_requests)
+
+
+def _open_requests_drop_stale_and_keep_order(rig, open_requests):
     open_requests.add(11, now=1000.0)
     open_requests.add(None, now=1500.0)
     open_requests.add(12, now=2000.0)
     assert open_requests.take(now=2100.0) == ["", "12"]  # 11 is older than 600s
     assert open_requests.take(now=2100.0) == []
+
+
+
+def test_rereview_banner_says_re_review(rig):
+    rig.ready(11, "r1", "Fix the thing", rereview=True)
+    assert rig.tick().returncode == 0
+    assert "PR #11 re-review ready: Fix the thing" in rig.banners()[0]

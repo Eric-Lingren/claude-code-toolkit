@@ -14,7 +14,7 @@
     "T2L": {
       "model": "sonnet",
       "effort": "low",
-      "_meaning": "Mechanical, low effort. Short interactive flows that build and file a small artifact (capture)."
+      "_meaning": "Mechanical, low effort. Short interactive flows that build and file a small artifact (capture-idea)."
     },
     "T3": {
       "model": "sonnet",
@@ -47,6 +47,7 @@
     "improve-skill-learnings": "T3",
     "to-spec": "T3",
     "to-seed": "T3",
+    "to-slices": "T3",
     "to-tasks": "T3",
     "grill-me": "T4",
     "grill-with-docs": "T4",
@@ -65,7 +66,7 @@
     "standup": "T2",
     "retro": "T2",
     "pick": "T1",
-    "capture": "T2L"
+    "capture-idea": "T2L"
   },
   "agents": {
     "architecture-auditor": "T3",
@@ -84,13 +85,19 @@
     "build-runner": "T3",
     "visual-judge": "T2",
     "pick-scorer": "T2",
-    "capture-idea": "T2",
-    "learnings-clusterer": "T2",
-    "export-tasks-github": "T1"
+    "idea-scan": "T2",
+    "learnings-split-checker": "T4",
+    "learnings-mistake-checker": "T4",
+    "pr-revise-scope": "T2",
+    "pr-revise-adversary": "T2",
+    "export-tasks-github": "T1",
+    "reply-drafter": "T2",
+    "slice-scorer": "T2",
+    "slices-ticket-linear": "T1"
   },
   "sessions": {
     "_doc": "Interactive sessions launched outside a skill, tiered the same way (tier -> model+effort). Not stamped into any file; the launcher passes the flags. Keep launcher and this map in step.",
-    "capture-hotkey": "T1"
+    "idea-hotkey": "T1"
   },
   "delegate": [
     "build-code",

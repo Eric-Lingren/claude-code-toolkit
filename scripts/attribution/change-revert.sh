@@ -38,6 +38,7 @@ CHANGE_ID="$1"
 [ -n "$REPO" ] && [ -d "$REPO" ] || die "cannot find the repo (set CHANGE_REVERT_REPO)"
 git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1 || die "not a git repo: $REPO"
 
+# The 12 here is CHANGE_ID_HEX in write-change-records.py (leading sha hex chars of a chg- id).
 if ! printf '%s' "$CHANGE_ID" | grep -qE '^chg-[0-9a-f]{12}$'; then
   usage
   die "'$CHANGE_ID' is not a change id (expected chg-<12 hex characters>)"
@@ -67,9 +68,11 @@ BRANCH="revert/$CHANGE_ID"
 git -C "$REPO" rev-parse --verify --quiet "refs/heads/$BRANCH" >/dev/null && die "branch $BRANCH already exists"
 
 SUBJECT=$(git -C "$REPO" log -1 --format=%s "$MERGED_SHA")
-PARENTS=$(git -C "$REPO" rev-list --parents -n1 "$MERGED_SHA" | wc -w | tr -d ' ')
+# rev-list --parents prints the commit's own sha followed by its parents, so words minus one is the parent count.
+PARENT_WORDS=$(git -C "$REPO" rev-list --parents -n1 "$MERGED_SHA" | wc -w | tr -d ' ')
+PARENT_COUNT=$((PARENT_WORDS - 1))
 REVERT_ARGS=(--no-edit)
-[ "$PARENTS" -gt 2 ] && REVERT_ARGS=(-m 1 --no-edit)
+[ "$PARENT_COUNT" -gt 1 ] && REVERT_ARGS=(-m 1 --no-edit)
 
 HOLD=$(mktemp -d "${TMPDIR:-/tmp}/change-revert.XXXXXX") || die "could not create a temp dir"
 WT="$HOLD/wt"

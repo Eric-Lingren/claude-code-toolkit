@@ -3,12 +3,11 @@
 
 What: scans merge commits and squash commits on the first-parent line of a branch (default
   main) that touch claude-code-shared/** and writes one record per change to
-  attribution/change-records/<change_id>.json, keyed by merged_sha (the merge or squash commit; base_sha
-  is its first parent). Direct commits on the line get none: a single-parent commit counts as
-  a squash only with a `(#N)` subject suffix or a lane trailer. Of what remains, only changes
-  that touch skill, agent, contract, hook or script files
-  get a record; changes that only add learning rows, edit config/resources, change tests or
-  touch files elsewhere get none. Records follow contracts/change-record-schema.json.
+  attribution/change-records/<change_id>.json, keyed by merged_sha (the merge, squash or direct
+  commit; base_sha is its first parent). Every first-parent commit is a candidate, with or
+  without a `(#N)` subject suffix or lane trailer. Only changes that touch skill, agent,
+  contract, hook or script files get a record; changes that only add learning rows, edit
+  config/resources, change tests or touch files elsewhere get none. Records follow contracts/change-record-schema.json.
   Lane comes from commit trailers (resources/change-record-trailers.md): `Seed-Id: <id>` is
   lane seed, `Learning-Ids: <id>,<id>` is lane learnings (ids land in source_refs), neither
   is lane manual.
@@ -16,7 +15,11 @@ When: on demand, and from the weekly attribution job. Passive: reads git history
   record files, never touches the repo's refs, index or worktree, so it can never block or
   alter a merge. The one exception is --commit, which commits the new records and pushes them
   (attribution/change_records_commit.py, attribution/change_records_push.py). Idempotent: a merge that already has a record is skipped, and existing
-  record files are never rewritten.
+  record files are never rewritten. Merges found not to qualify are remembered in
+  <git dir>/change-records-ignored.json (keyed by --prefix) so later runs skip them without
+  running git. Each entry carries a hash of the classification rules (classify_path
+  and KIND_PRIORITY); when the rules change the entry is discarded and those merges are evaluated
+  again. A dry run never writes it.
 
 Usage:
   write-change-records.py [--repo PATH] [--since WHEN] [--ref REF] [--out-dir DIR]
@@ -35,7 +38,10 @@ Usage:
 Importable: list_merges, classify_path, derive_sections, build_record, write_change_records.
 """
 import argparse
+import hashlib
+import inspect
 import json
+import os
 import re
 import subprocess
 import sys
@@ -54,7 +60,8 @@ DEFAULT_PREFIX = "claude-code-shared/"
 DEFAULT_SINCE = "60 days ago"
 SCHEMA_VERSION = "1"
 RUN_LOOKUP_LIMIT = 3  # recent CI runs inspected per commit
-CHANGE_ID_HEX = 12  # leading sha hex chars in a chg- id
+CHANGE_ID_HEX = 12  # leading sha hex chars in a chg- id; attribution/change-revert.sh matches {12}
+IGNORED_CACHE_NAME = "change-records-ignored.json"  # in the git dir: {prefix: {"rules": hash, "shas": [merge sha, ...]}}
 
 # Order decides the record's single `kind` when a merge touches several.
 KIND_PRIORITY = ["skill", "agent", "contract", "hook", "script"]
@@ -65,15 +72,18 @@ TRAILER_RE = re.compile(r"^(Seed-Id|Learning-Ids):[ \t]*(.*?)[ \t]*$", re.IGNORE
 TRAILER_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
 
 
-def git(repo, *args, check=True, timeout=None):
+def git(repo, *args, check=True, timeout=None, stdin_bytes=None):
     """Run git in repo. timeout=None (the default) is untimed; a caller opts in per call.
 
-    An exceeded timeout raises subprocess.TimeoutExpired.
+    An exceeded timeout raises subprocess.TimeoutExpired. stdin_bytes, when given, is fed to
+    git's stdin (used by `cat-file --batch`); the undecoded output stays on proc.stdout_bytes.
     """
     # Bytes, decoded by hand: text=True would translate a bare \r to \n and shift line numbers.
     proc = subprocess.run(
         ["git", *args], cwd=str(repo), capture_output=True, check=False, timeout=timeout,
+        input=stdin_bytes,
     )
+    proc.stdout_bytes = proc.stdout
     proc.stdout = proc.stdout.decode("utf-8", errors="replace")
     proc.stderr = proc.stderr.decode("utf-8", errors="replace")
     if check and proc.returncode != 0:
@@ -148,32 +158,102 @@ def changed_line_ranges(diff_text):
     """New-side (start, count) pairs from a -U0 diff."""
     ranges = []
     for line in diff_text.split("\n"):
-        m = HUNK_RE.match(line)
-        if m:
-            ranges.append((int(m.group(1)), int(m.group(2)) if m.group(2) is not None else 1))
+        hunk = HUNK_RE.match(line)
+        if hunk:
+            ranges.append((int(hunk.group(1)), int(hunk.group(2)) if hunk.group(2) is not None else 1))
     return ranges
 
 
-def derive_sections(repo, base_sha, merged_sha, path):
-    """Headings of the markdown sections that the diff hunks for `path` fall under."""
-    if not path.endswith(".md"):
-        return []
-    diff = git(repo, "diff", "-U0", "--no-renames", base_sha, merged_sha, "--", path).stdout
-    ranges = changed_line_ranges(diff)
-    if not ranges:
-        return []
-    shown = git(repo, "show", f"{merged_sha}:{path}", check=False)
-    if shown.returncode != 0:  # deleted file: nothing on the new side
-        return []
-    by_line = heading_map(shown.stdout)
+def _sections_for_ranges(ranges, text):
+    """Headings of the markdown sections that the new-side `ranges` fall under in `text`."""
+    by_line = heading_map(text)
     last = len(by_line) - 1
     found = set()
     for start, count in ranges:
         lines = range(start, start + count) if count > 0 else [start]
-        for n in lines:
-            n = min(max(n, 0), last)
-            found.add(by_line[n] if n >= 1 and by_line[n] else PREAMBLE)
+        for line_no in lines:
+            line_no = min(max(line_no, 0), last)
+            found.add(by_line[line_no] if line_no >= 1 and by_line[line_no] else PREAMBLE)
     return sorted(found)
+
+
+def _derive_sections_single(repo, base_sha, merged_sha, path, timeout=None):
+    """One path: one `git diff` plus one `git show`."""
+    diff = git(repo, "diff", "-U0", "--no-renames", base_sha, merged_sha, "--", path,
+               timeout=timeout).stdout
+    ranges = changed_line_ranges(diff)
+    if not ranges:
+        return []
+    shown = git(repo, "show", f"{merged_sha}:{path}", check=False, timeout=timeout)
+    if shown.returncode != 0:  # deleted file: nothing on the new side
+        return []
+    return _sections_for_ranges(ranges, shown.stdout)
+
+
+def _split_diff_by_file(diff_text, paths):
+    """{path: that file's diff text} for each of `paths` that has a plain `diff --git` header.
+
+    A path whose name git quotes (tab, quote, backslash, newline) has no matching header and is
+    absent from the result; the caller handles it separately.
+    """
+    headers = {f"diff --git a/{path} b/{path}": path for path in paths}
+    per_file, current = {}, None
+    for line in diff_text.split("\n"):
+        if line.startswith("diff --git "):
+            current = headers.get(line)
+            if current is not None:
+                per_file[current] = []
+        elif current is not None:
+            per_file[current].append(line)
+    return {path: "\n".join(lines) for path, lines in per_file.items()}
+
+
+def _blob_texts(repo, merged_sha, paths, timeout=None):
+    """{path: file text at merged_sha} via one `git cat-file --batch`; deleted paths omitted."""
+    request = "".join(f"{merged_sha}:{path}\n" for path in paths).encode("utf-8")
+    out = git(repo, "cat-file", "--batch", timeout=timeout, stdin_bytes=request).stdout_bytes
+    texts, pos = {}, 0
+    for path in paths:
+        end = out.index(b"\n", pos)
+        header = out[pos:end].decode("utf-8", errors="replace").split()
+        pos = end + 1
+        if len(header) == 3 and header[1] == "blob":
+            size = int(header[2])
+            texts[path] = out[pos:pos + size].decode("utf-8", errors="replace")
+            pos += size + 1  # the blob is followed by a newline
+    return texts
+
+
+def derive_sections_for_paths(repo, base_sha, merged_sha, paths, timeout=None):
+    """{path: section headings} for many paths with a constant number of git subprocesses.
+
+    One `git diff -U0` over all the markdown paths and one `git cat-file --batch` for the files
+    that have hunks, instead of a diff and a show per file. A path whose name git quotes in diff
+    output falls back to the per-path derivation.
+    """
+    md_paths = sorted({path for path in paths if path.endswith(".md")})
+    if not md_paths:
+        return {}
+    diff = git(repo, "diff", "-U0", "--no-renames", base_sha, merged_sha, "--", *md_paths,
+               timeout=timeout).stdout
+    per_file = _split_diff_by_file(diff, md_paths)
+    ranges = {path: changed_line_ranges(text) for path, text in per_file.items()}
+    with_hunks = [path for path in md_paths if ranges.get(path)]
+    texts = _blob_texts(repo, merged_sha, with_hunks, timeout) if with_hunks else {}
+    result = {}
+    for path in md_paths:
+        if path not in per_file:
+            result[path] = _derive_sections_single(repo, base_sha, merged_sha, path, timeout)
+        elif path in texts:
+            result[path] = _sections_for_ranges(ranges[path], texts[path])
+        else:  # no hunks, or a deleted file: nothing on the new side
+            result[path] = []
+    return result
+
+
+def derive_sections(repo, base_sha, merged_sha, path, timeout=None):
+    """Headings of the markdown sections that the diff hunks for `path` fall under."""
+    return derive_sections_for_paths(repo, base_sha, merged_sha, [path], timeout).get(path, [])
 
 
 def changed_paths(repo, base_sha, merged_sha, prefix):
@@ -181,8 +261,8 @@ def changed_paths(repo, base_sha, merged_sha, prefix):
               base_sha, merged_sha, "--", prefix).stdout
     fields = out.split("\0")
     paths = []
-    for i in range(0, len(fields) - 1, 2):
-        paths.append((fields[i], fields[i + 1]))
+    for field_index in range(0, len(fields) - 1, 2):
+        paths.append((fields[field_index], fields[field_index + 1]))
     return paths
 
 
@@ -196,16 +276,16 @@ def parse_lane_trailers(message):
     """
     seed_ids, learning_ids = [], []
     for line in message.splitlines():
-        m = TRAILER_RE.match(line)
-        if not m:
+        trailer = TRAILER_RE.match(line)
+        if not trailer:
             continue
-        key, value = m.group(1).lower(), m.group(2)
+        key, value = trailer.group(1).lower(), trailer.group(2)
         if key == "seed-id":
             seed_ids.append(value.strip())
         else:
-            learning_ids.extend(v.strip() for v in value.split(","))
-    return ([s for s in seed_ids if TRAILER_ID_RE.match(s)],
-            [i for i in learning_ids if TRAILER_ID_RE.match(i)])
+            learning_ids.extend(item.strip() for item in value.split(","))
+    return ([seed_id for seed_id in seed_ids if TRAILER_ID_RE.match(seed_id)],
+            [learning_id for learning_id in learning_ids if TRAILER_ID_RE.match(learning_id)])
 
 
 def branch_messages(repo, merge):
@@ -213,16 +293,8 @@ def branch_messages(repo, merge):
     messages = []
     for parent in merge.get("parents", [])[1:]:
         proc = git(repo, "log", "--format=%B%x1e", f"{merge['base_sha']}..{parent}", check=False)
-        messages.extend(m for m in proc.stdout.split("\x1e") if m.strip())
+        messages.extend(msg for msg in proc.stdout.split("\x1e") if msg.strip())
     return messages
-
-
-def is_pr_change(merge):
-    """True for a merge commit, or a squash commit marked by `(#N)` or a lane trailer."""
-    if merge["is_merge"] or re.search(r"\(#\d+\)\s*$", merge["subject"]):
-        return True
-    seed_ids, learning_ids = parse_lane_trailers(merge["message"])
-    return bool(seed_ids or learning_ids)
 
 
 def derive_lane_and_refs(merge, repo=None):
@@ -263,18 +335,18 @@ def derive_lane_and_refs(merge, repo=None):
         lane, ids = "learnings", learning_ids
     else:
         return "manual", refs
-    for i in ids:
-        if i not in refs:
-            refs.append(i)
+    for ref_id in ids:
+        if ref_id not in refs:
+            refs.append(ref_id)
     return lane, refs
 
 
 def detect_target_repo(repo):
     proc = git(repo, "remote", "get-url", "origin", check=False)
     if proc.returncode == 0:
-        m = re.search(r"[:/]([^/:]+/[^/]+?)(?:\.git)?/?$", proc.stdout.strip())
-        if m:
-            return m.group(1)
+        remote = re.search(r"[:/]([^/:]+/[^/]+?)(?:\.git)?/?$", proc.stdout.strip())
+        if remote:
+            return remote.group(1)
     return Path(repo).resolve().name
 
 
@@ -298,11 +370,11 @@ def _valid_results_doc(data):
     results = data.get("results")
     if not isinstance(results, dict) or len(results) > CI_MAX_RESULTS:
         return False
-    if not all(isinstance(k, str) and v in CI_STATUSES for k, v in results.items()):
+    if not all(isinstance(name, str) and status in CI_STATUSES for name, status in results.items()):
         return False
     totals = data.get("totals", {})
     return isinstance(totals, dict) and len(totals) <= CI_MAX_KEYS and all(
-        isinstance(k, str) and type(v) is int for k, v in totals.items())
+        isinstance(name, str) and type(count) is int for name, count in totals.items())
 
 
 def _valid_diff_doc(data):
@@ -312,14 +384,15 @@ def _valid_diff_doc(data):
     for key, value in data.items():
         if key in ("newly_failing", "newly_passing", "unchanged"):
             ok = isinstance(value, list) and len(value) <= CI_MAX_RESULTS and all(
-                isinstance(x, str) for x in value)
+                isinstance(item, str) for item in value)
         elif key in ("added", "removed"):
             ok = isinstance(value, list) and len(value) <= CI_MAX_RESULTS and all(
-                isinstance(x, dict) and set(x) == {"file", "status"}
-                and isinstance(x["file"], str) and x["status"] in CI_STATUSES for x in value)
+                isinstance(entry, dict) and set(entry) == {"file", "status"}
+                and isinstance(entry["file"], str) and entry["status"] in CI_STATUSES
+                for entry in value)
         elif key == "totals":
             ok = isinstance(value, dict) and len(value) <= CI_MAX_KEYS and all(
-                isinstance(k, str) and type(v) is int for k, v in value.items())
+                isinstance(name, str) and type(count) is int for name, count in value.items())
         else:
             ok = value is None or isinstance(value, (bool, int, float, str))
         if not ok:
@@ -335,7 +408,7 @@ CI_LOOKUP_BUDGET_SECONDS = 180
 def fetch_ci_snapshot(target_repo, head_sha=None, pr_number=None, timeout=60, deadline=None):
     """The CI base-vs-head test snapshot for a merged PR, or None. Never raises.
 
-    Looks up the Test snapshot workflow run for the PR's head sha (a squash commit does not
+    Looks up the Test workflow run for the PR's head sha (a squash commit does not
     carry it, so it is resolved from the PR number) and downloads its `test-snapshot` artifact
     (base.json, head.json, diff.json). All gh access lives here, via `gh` on PATH, so tests
     stub it there. Offline, no gh, no run, no artifact or a malformed one all give None.
@@ -361,7 +434,10 @@ def fetch_ci_snapshot(target_repo, head_sha=None, pr_number=None, timeout=60, de
             head_sha = json.loads(out).get("headRefOid") if out else None
         if not head_sha:
             return None
-        out = gh("run", "list", "-R", target_repo, "--workflow", "test-snapshot.yml",
+        # Only a successful pull_request run is trusted: test.yml runs on pull_request, and a
+        # failed, cancelled or differently triggered run is not the PR's test snapshot.
+        out = gh("run", "list", "-R", target_repo, "--workflow", "test.yml",
+                 "--event", "pull_request", "--status", "success",
                  "--commit", head_sha, "--limit", str(RUN_LOOKUP_LIMIT), "--json", "databaseId")
         for run in (json.loads(out) if out else []):
             with tempfile.TemporaryDirectory() as tmp:
@@ -369,11 +445,11 @@ def fetch_ci_snapshot(target_repo, head_sha=None, pr_number=None, timeout=60, de
                       "-n", "test-snapshot", "-D", tmp) is None:
                     continue
                 try:
-                    files = {n: _read_artifact_json(Path(tmp) / f"{n}.json")
-                             for n in ("base", "head")}
+                    files = {side: _read_artifact_json(Path(tmp) / f"{side}.json")
+                             for side in ("base", "head")}
                 except (OSError, ValueError):
                     continue
-                if not all(_valid_results_doc(d) for d in files.values()):
+                if not all(_valid_results_doc(doc) for doc in files.values()):
                     continue
                 try:
                     diff = _read_artifact_json(Path(tmp) / "diff.json")
@@ -396,6 +472,7 @@ def build_record(repo, merge, prefix=DEFAULT_PREFIX, target_repo=None,
     kinds = set()
     units = set()
     sections = []
+    markdown_paths = []
     for status, path in paths:
         rel = path[len(prefix):] if path.startswith(prefix) else path
         cls = classify_path(rel)
@@ -404,18 +481,23 @@ def build_record(repo, merge, prefix=DEFAULT_PREFIX, target_repo=None,
         kinds.add(cls[0])
         units.add(cls[1])
         if status != "D":
-            for heading in derive_sections(repo, merge["base_sha"], merge["sha"], path):
-                sections.append({"path": path, "section": heading})
+            markdown_paths.append(path)
     if not kinds:
         return None
+    headings_by_path = derive_sections_for_paths(repo, merge["base_sha"], merge["sha"],
+                                                 markdown_paths)
+    for path, headings in headings_by_path.items():
+        for heading in headings:
+            sections.append({"path": path, "section": heading})
     lane, source_refs = derive_lane_and_refs(merge, repo)
     ci = {}
     if lane == "manual":  # informational CI snapshot; null when unavailable or skipped
-        pr = next((r[3:] for r in source_refs if r.startswith("pr:")), None)
+        pr = next((ref[3:] for ref in source_refs if ref.startswith("pr:")), None)
+        # No pr: ref (a plain branch merge) means no PR to look a CI run up for: skip gh.
         ci["ci_snapshot"] = fetch_ci_snapshot(
             target_repo or detect_target_repo(repo),
             merge["parents"][1] if merge.get("is_merge") else None, pr,
-            deadline=ci_deadline) if fetch_ci else None
+            deadline=ci_deadline) if fetch_ci and pr else None
     record = {
         "schema_version": SCHEMA_VERSION,
         "change_id": f"chg-{merge['sha'][:CHANGE_ID_HEX]}",
@@ -423,9 +505,9 @@ def build_record(repo, merge, prefix=DEFAULT_PREFIX, target_repo=None,
         "source_refs": source_refs,
         "target_repo": target_repo or detect_target_repo(repo),
         "touched_paths": touched_paths,
-        "sections": sorted(sections, key=lambda s: (s["path"], s["section"])),
+        "sections": sorted(sections, key=lambda entry: (entry["path"], entry["section"])),
         "touched_units": sorted(units),
-        "kind": next(k for k in KIND_PRIORITY if k in kinds),
+        "kind": next(kind for kind in KIND_PRIORITY if kind in kinds),
         "base_sha": merge["base_sha"],
         "merged_sha": merge["sha"],
         "merged_at": merge["merged_at"],
@@ -446,12 +528,74 @@ def load_schema_validator():
 def existing_merged_shas(out_dir):
     shas = {}
     if out_dir.is_dir():
-        for p in out_dir.glob("*.json"):
+        for record_file in out_dir.glob("*.json"):
             try:
-                shas[json.loads(p.read_text()).get("merged_sha")] = p.name
+                shas[json.loads(record_file.read_text()).get("merged_sha")] = record_file.name
             except (OSError, ValueError):
                 continue
     return shas
+
+
+def _ignored_cache_path(repo):
+    """Where merge shas known not to qualify are remembered: inside the repo's git dir.
+
+    Kept out of the worktree so it never shows up as an untracked or committed file; shared by
+    every worktree of the repo. None when the git dir cannot be resolved.
+    """
+    proc = git(repo, "rev-parse", "--git-common-dir", check=False)
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return None
+    return (Path(repo) / proc.stdout.strip()).resolve() / IGNORED_CACHE_NAME
+
+
+def classification_rules_hash():
+    """Hash of everything that decides whether a commit qualifies: classify_path and KIND_PRIORITY.
+
+    A remembered "does not qualify" answer is only valid under the rules that produced it.
+    """
+    try:
+        source = inspect.getsource(classify_path)
+    except (OSError, TypeError):
+        source = ""
+    payload = json.dumps({"rules": {classify_path.__name__: source}, "kind_priority": KIND_PRIORITY})
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def load_ignored_shas(repo, prefix):
+    """Merge shas earlier runs found do not qualify under `prefix` (empty when none saved).
+
+    An entry saved under different classification rules, or in an older format without a rules
+    hash, is discarded so those merges are evaluated again.
+    """
+    cache_path = _ignored_cache_path(repo)
+    try:
+        saved = json.loads(cache_path.read_text()) if cache_path else {}
+        entry = saved.get(prefix)
+        if not isinstance(entry, dict) or entry.get("rules") != classification_rules_hash():
+            return set()
+        shas = entry.get("shas", [])
+        return {sha for sha in shas if isinstance(sha, str)} if isinstance(shas, list) else set()
+    except (OSError, ValueError, AttributeError):
+        return set()
+
+
+def save_ignored_shas(repo, prefix, shas):
+    """Remember `shas` as non-qualifying under `prefix`. Best effort: a failure only costs speed."""
+    cache_path = _ignored_cache_path(repo)
+    if cache_path is None:
+        return
+    try:
+        try:
+            saved = json.loads(cache_path.read_text())
+            saved = saved if isinstance(saved, dict) else {}
+        except (OSError, ValueError):
+            saved = {}
+        saved[prefix] = {"rules": classification_rules_hash(), "shas": sorted(shas)}
+        tmp_path = cache_path.with_name(f"{cache_path.name}.{os.getpid()}.tmp")
+        tmp_path.write_text(json.dumps(saved, indent=2) + "\n")
+        os.replace(tmp_path, cache_path)
+    except OSError:
+        pass
 
 
 def write_change_records(repo, out_dir, since=DEFAULT_SINCE, ref="main",
@@ -466,13 +610,17 @@ def write_change_records(repo, out_dir, since=DEFAULT_SINCE, ref="main",
     ref = resolve_ref(repo, ref)
     validate = load_schema_validator()
     have = existing_merged_shas(out_dir)
+    known_ignored = load_ignored_shas(repo, prefix)
+    newly_ignored = set()
     result = {"written": [], "skipped": [], "ignored": [], "errors": []}
     ci_deadline = time.monotonic() + CI_LOOKUP_BUDGET_SECONDS
+    window_shas = set()
     for merge in list_merges(repo, ref, since):
+        window_shas.add(merge["sha"])
         if merge["sha"] in have:
             result["skipped"].append(have[merge["sha"]][:-len(".json")])
             continue
-        if not is_pr_change(merge):
+        if merge["sha"] in known_ignored:  # an earlier run found it does not qualify: no git
             result["ignored"].append(merge["sha"])
             continue
         try:
@@ -480,6 +628,7 @@ def write_change_records(repo, out_dir, since=DEFAULT_SINCE, ref="main",
                                   fetch_ci=not dry_run, ci_deadline=ci_deadline)
             if record is None:
                 result["ignored"].append(merge["sha"])
+                newly_ignored.add(merge["sha"])
                 continue
             if validate:
                 validate(record)
@@ -496,6 +645,11 @@ def write_change_records(repo, out_dir, since=DEFAULT_SINCE, ref="main",
                 result["skipped"].append(record["change_id"])
                 continue
         result["written"].append(record["change_id"])
+    # list_merges never returns a merge older than the since window again, so remembering it
+    # only grows the cache.
+    kept_ignored = (known_ignored & window_shas) | newly_ignored
+    if kept_ignored != known_ignored and not dry_run:
+        save_ignored_shas(repo, prefix, kept_ignored)
     return result
 
 
@@ -506,7 +660,6 @@ def _write_exclusive(target, text):
     with FileExistsError when target exists, so concurrent hook and weekly runs
     cannot clobber each other and no shared temp name exists.
     """
-    import os
     import tempfile
     fd, tmp_name = tempfile.mkstemp(dir=target.parent, prefix=target.name + ".",
                                     suffix=".tmp")

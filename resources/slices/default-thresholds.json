@@ -1,0 +1,9 @@
+{
+  "CUTS": {"sonnet": [1, 3, 7], "gemini": [1, 3, 6]},
+  "PTS": [1, 2, 3, 5],
+  "THOROUGH_MODEL": "sonnet",
+  "THOROUGH_SCORE": 3,
+  "THOROUGH_CODE_LINES": 300,
+  "NON_RUNTIME_PATTERNS": ["docs/*", "*/docs/*", "mkdocs/*", "*.md", "*.ipynb"],
+  "NON_BLOCKING_FLAGS": ["spec-only"]
+}

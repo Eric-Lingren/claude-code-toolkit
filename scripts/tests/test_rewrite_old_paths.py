@@ -4,10 +4,11 @@ import sys
 from pathlib import Path
 
 TOOLKIT = Path(__file__).resolve().parent.parent.parent
-REPO = TOOLKIT.parent
 SCRIPT = TOOLKIT / "scripts" / "attribution" / "rewrite-old-paths.py"
 VALIDATE = TOOLKIT / "scripts" / "shared" / "validate-schema.sh"
 CONTRACTS = TOOLKIT / "contracts"
+# Real seed and task from the phase-1 attribution-spine run, copied out of its docs/archive/ bundle.
+FIXTURES = Path(__file__).resolve().parent / "fixtures" / "rewrite-old-paths"
 
 OLD = (
     "a claude-code-shared/seed-bank/changes/x.json\n"
@@ -156,8 +157,8 @@ def test_rewritten_seed_and_task_validate(tmp_path):
     git(root, "config", "user.name", "t")
     seed = root / "docs/seeds/s.json"
     task = root / "docs/tasks/t.json"
-    _inject(REPO / "docs/seeds/20261103-0219-phase-1-attribution-spine.json", seed)
-    _inject(REPO / "docs/tasks/20261103-1510-phase-1-attribution-spine.json", task)
+    _inject(FIXTURES / "seed.json", seed)
+    _inject(FIXTURES / "task.json", task)
     git(root, "add", "-A")
     git(root, "commit", "-qm", "init")
     run(root, "--apply")

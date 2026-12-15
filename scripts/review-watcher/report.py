@@ -52,7 +52,10 @@ def build(entries):
     vals = [r["start_to_posted"] for r in rows if r["start_to_posted"] is not None]
     median = statistics.median(vals) if vals else None
     guard = None if median is None else ("PASS" if median < GUARD_MAX_OFFICE_MINUTES else "FAIL")
+    timeouts = sum(1 for e in entries if e.get("timed_out"))
+    failures = sum(1 for e in entries if e["state"] == "failed" and not e.get("timed_out"))
     return {"unit": "office_minutes", "requests": rows,
+            "timeouts": timeouts, "failures": failures,
             "median_start_to_posted": median, "posted_count": len(vals),
             "guard_max_office_minutes": GUARD_MAX_OFFICE_MINUTES, "guard": guard}
 
@@ -72,6 +75,7 @@ def render(report):
                 *(_fmt(r[l]) for l, _, _ in STEPS)))
         lines.append(f"  start->posted {_fmt(r['start_to_posted'])}")
     lines.append("")
+    lines.append(f"Timeouts: {report['timeouts']}  Failures (other): {report['failures']}")
     m = report["median_start_to_posted"]
     if m is None:
         lines.append("Median review start -> posted: n/a (no posted reviews)")
