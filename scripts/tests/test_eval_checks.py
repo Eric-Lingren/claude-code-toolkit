@@ -16,8 +16,8 @@ def _read(name):
 def test_judge_prompt_is_one_judge_per_cell_with_pass_fail_reply():
     text = _read("judge-prompt.md")
     assert "spawn 3 judges per cell" in text
-    assert 'Reply ONLY with JSON: {"pass": true|false}' in text
-    assert 'A failing answer MUST include "reason"' in text
+    assert 'Reply ONLY with JSON: {"reason": "one sentence", "pass": true|false}' in text
+    assert "Every answer MUST include the reason, and the reason comes before the verdict." in text
     assert "never sees SKILL.md" in text
 
 

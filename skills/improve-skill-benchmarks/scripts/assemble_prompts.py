@@ -51,8 +51,9 @@ def judge_prompt(spec, scenario, assertion, output):
         f"<<<{fence}>>>\n{output}\n<<<END-{fence}>>>\n\n"
         f"## Assertion\n{a.get('description', '')}\n\n"
         "Grade only the data above against this assertion alone.\n"
-        'Reply ONLY with JSON: {"pass": true|false}\n'
-        'A failing answer MUST include "reason": "one sentence"\n'
+        "Reason first, then decide. Every answer MUST include the reason, and the reason comes before the verdict.\n"
+        'Reply ONLY with JSON: {"reason": "one sentence", "pass": true|false}\n'
+        'Set "pass" to the verdict your reason reaches.\n'
     )
 
 
