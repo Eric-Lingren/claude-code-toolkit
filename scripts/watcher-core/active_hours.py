@@ -5,7 +5,7 @@ Schedule(tz, weekdays, office_start, office_end, active_start, active_end) answe
 questions for any watcher:
   office_minutes(start, end)  whole office minutes between two aware datetimes: only
                               weekdays, only inside office hours, in tz (0 if end <= start)
-  in_active_window(now)       True when now is inside the weekday active window
+  in_active_window(now)       True when now is inside the active window on an active day
 
 Outside the active window a watcher tick is a silent no-op, so a manual command (a
 rerun typed at night) would sit queued until morning. It opens a manual window instead:
@@ -30,6 +30,8 @@ class Schedule:
     office_end: time
     active_start: time
     active_end: time
+    # Days the active window applies to; None means the same days as `weekdays`.
+    active_weekdays: tuple | None = None
 
     def _at(self, day, t):
         return datetime.combine(day, t, tzinfo=self.tz)
@@ -51,7 +53,8 @@ class Schedule:
 
     def in_active_window(self, now):
         now = now.astimezone(self.tz)
-        if now.weekday() not in self.weekdays:
+        days = self.weekdays if self.active_weekdays is None else self.active_weekdays
+        if now.weekday() not in days:
             return False
         return self.active_start <= now.time() < self.active_end
 

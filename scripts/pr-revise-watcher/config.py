@@ -26,8 +26,8 @@ if SETTINGS_DIR not in sys.path:
 
 from watcher_identity import WatcherIdentity  # noqa: E402
 from watcher_hours import (  # noqa: E402,F401
-    ACTIVE_WINDOW_END, ACTIVE_WINDOW_START, MANUAL_RUN_MINUTES, OFFICE_HOURS_END,
-    OFFICE_HOURS_START, TIMEZONE, WEEKDAYS,
+    ACTIVE_WEEKDAYS, ACTIVE_WINDOW_END, ACTIVE_WINDOW_START, MANUAL_RUN_MINUTES,
+    OFFICE_HOURS_END, OFFICE_HOURS_START, TIMEZONE, WEEKDAYS,
 )
 
 # What this watcher is called to the shared core: state dir, env-hook prefix

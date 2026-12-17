@@ -11,6 +11,7 @@ import stat
 import subprocess
 import sys
 import time
+from datetime import time as dtime
 from pathlib import Path
 
 import pytest
@@ -64,6 +65,10 @@ def write_exec(path, text):
 
 class W:
     def __init__(self, tmp, monkeypatch):
+        # These tests cover the out-of-hours gate, so pin the business-hours window.
+        monkeypatch.setattr(config, "ACTIVE_WINDOW_START", dtime(8, 50))
+        monkeypatch.setattr(config, "ACTIVE_WINDOW_END", dtime(18, 0))
+        monkeypatch.setattr(config, "ACTIVE_WEEKDAYS", config.WEEKDAYS)
         self.tmp = tmp
         self.state = tmp / "state"
         for name in ("widgets", "homebase"):
@@ -408,8 +413,9 @@ def test_config_values():
     assert config.POLL_INTERVAL_MINUTES == 5
     assert config.RUN_TIMEOUT_MINUTES == 30
     assert config.TIMEZONE == "America/Los_Angeles"
-    assert (config.ACTIVE_WINDOW_START.hour, config.ACTIVE_WINDOW_START.minute) == (8, 50)
-    assert config.ACTIVE_WINDOW_END.hour == 18
+    assert (config.ACTIVE_WINDOW_START.hour, config.ACTIVE_WINDOW_START.minute) == (0, 0)
+    assert (config.ACTIVE_WINDOW_END.hour, config.ACTIVE_WINDOW_END.minute) == (23, 59)
+    assert config.ACTIVE_WEEKDAYS == (0, 1, 2, 3, 4, 5, 6)
     assert config.WEEKDAYS == (0, 1, 2, 3, 4)
     assert config.IDENTITY.label == "local.pr-revise-watcher"
     assert config.IDENTITY.worker_env_flag == "PR_REVISE_WORKER"

@@ -84,7 +84,8 @@ def schedule():
     return active_hours.Schedule(
         tz=ZoneInfo(config.TIMEZONE), weekdays=config.WEEKDAYS,
         office_start=config.OFFICE_HOURS_START, office_end=config.OFFICE_HOURS_END,
-        active_start=config.ACTIVE_WINDOW_START, active_end=config.ACTIVE_WINDOW_END)
+        active_start=config.ACTIVE_WINDOW_START, active_end=config.ACTIVE_WINDOW_END,
+        active_weekdays=config.ACTIVE_WEEKDAYS)
 
 
 def in_hours(at):

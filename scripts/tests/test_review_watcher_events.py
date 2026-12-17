@@ -212,7 +212,7 @@ def test_config_show_exposes_limits_and_paths():
     assert cfg["CHECK_INTERVAL_MINUTES"] == 5
     assert cfg["MAX_CONCURRENT_REVIEWS"] == 2
     assert cfg["REVIEW_TIMEOUT_MINUTES"] == 30
-    assert cfg["ACTIVE_WINDOW_START"] == "08:50" and cfg["ACTIVE_WINDOW_END"] == "18:00"
+    assert cfg["ACTIVE_WINDOW_START"] == "00:00" and cfg["ACTIVE_WINDOW_END"] == "23:59"
     assert cfg["TIMEZONE"] == "America/Los_Angeles"
     assert os.path.isabs(cfg["CLAUDE_BIN"]) and cfg["CLAUDE_BIN"].endswith("/.local/bin/claude")
     assert os.path.isabs(cfg["CLAUDE_CONFIG_DIR"])

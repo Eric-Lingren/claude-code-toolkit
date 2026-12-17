@@ -52,9 +52,7 @@ def test_accepts_utc_inputs():
     assert office_minutes.office_minutes(start, end) == 60
 
 
-def test_active_window_is_weekdays_850_to_1800():
-    assert office_minutes.in_active_window(pt(2026, 11, 4, 8, 49)) is False
-    assert office_minutes.in_active_window(pt(2026, 11, 4, 8, 50)) is True
-    assert office_minutes.in_active_window(pt(2026, 11, 4, 17, 59)) is True
-    assert office_minutes.in_active_window(pt(2026, 11, 4, 18, 0)) is False
-    assert office_minutes.in_active_window(pt(2026, 11, 7, 12, 0)) is False
+def test_active_window_is_always_on():
+    assert office_minutes.in_active_window(pt(2026, 11, 4, 8, 49)) is True
+    assert office_minutes.in_active_window(pt(2026, 11, 4, 18, 0)) is True
+    assert office_minutes.in_active_window(pt(2026, 11, 7, 12, 0)) is True

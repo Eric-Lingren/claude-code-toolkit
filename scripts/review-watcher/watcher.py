@@ -3,7 +3,7 @@
 
 A tick, in order:
   0. Supervise runs (step 4 below) on EVERY tick, all day, in or out of hours.
-  1. Office-hours gate: outside ACTIVE_WINDOW on WEEKDAYS (TIMEZONE) stop after step 0
+  1. Office-hours gate: outside ACTIVE_WINDOW on ACTIVE_WEEKDAYS (TIMEZONE) stop after step 0
      (no polling, no new work, no alerts), unless a manual command opened an
      after-hours window (manual_window.py).
   1a. Mute gate: no queue view process alive (view_restart.view_open) also stops

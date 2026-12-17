@@ -410,11 +410,27 @@ def test_run_announces_ready_once_and_writes_dedup_state(cmux_rig, tmp_path, mon
     (pt(2026, 11, 4, 18, 0), False), (pt(2026, 11, 7, 12), False),
     (pt(2026, 11, 8, 12), False), (pt(2026, 11, 9, 9), True),
 ])
-def test_in_active_window_edges(at, expected):
+def test_in_active_window_edges(at, expected, monkeypatch):
+    from datetime import time
+    # Pin the old business-hours window so the edge logic stays covered.
+    monkeypatch.setattr(config, "ACTIVE_WINDOW_START", time(8, 50))
+    monkeypatch.setattr(config, "ACTIVE_WINDOW_END", time(18, 0))
+    monkeypatch.setattr(config, "ACTIVE_WEEKDAYS", (0, 1, 2, 3, 4))
     assert office_minutes.in_active_window(at) is expected
 
 
-def test_in_active_window_converts_other_zones_to_the_configured_one():
+@pytest.mark.parametrize("at", [
+    pt(2026, 11, 4, 0, 0), pt(2026, 11, 4, 3), pt(2026, 11, 4, 23, 59),
+    pt(2026, 11, 7, 12), pt(2026, 11, 8, 2),
+])
+def test_in_active_window_is_always_on_by_default(at):
+    assert office_minutes.in_active_window(at) is True
+
+
+def test_in_active_window_converts_other_zones_to_the_configured_one(monkeypatch):
+    from datetime import time
+    monkeypatch.setattr(config, "ACTIVE_WINDOW_START", time(8, 50))
+    monkeypatch.setattr(config, "ACTIVE_WINDOW_END", time(18, 0))
     utc = pt(2026, 11, 4, 8, 50).astimezone(timezone.utc)
     assert office_minutes.in_active_window(utc) is True
     assert office_minutes.in_active_window(pt(2026, 11, 4, 8, 49).astimezone(timezone.utc)) is False
@@ -428,7 +444,11 @@ def test_office_minutes_follow_config_hours_and_weekdays(monkeypatch):
     monkeypatch.setattr(config, "WEEKDAYS", (5,))  # Saturday only
     assert office_minutes.office_minutes(pt(2026, 11, 4, 8), pt(2026, 11, 4, 20)) == 0
     assert office_minutes.office_minutes(pt(2026, 11, 7, 8), pt(2026, 11, 7, 20)) == 120
+    # The active window follows ACTIVE_WEEKDAYS, not the office WEEKDAYS.
+    assert office_minutes.in_active_window(pt(2026, 11, 4, 12)) is True
+    monkeypatch.setattr(config, "ACTIVE_WEEKDAYS", (5,))
     assert office_minutes.in_active_window(pt(2026, 11, 4, 12)) is False
+    assert office_minutes.in_active_window(pt(2026, 11, 7, 12)) is True
 
 
 def test_office_minutes_tz_is_the_configured_zone():

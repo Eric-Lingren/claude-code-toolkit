@@ -100,6 +100,7 @@ class Rig:
         self.env = dict(
             os.environ, REVIEW_WATCHER_HOME=str(self.home), REVIEW_WATCHER_GH=str(gh),
             REVIEW_WATCHER_CLAUDE_BIN=str(claude), REVIEW_WATCHER_NOW=INSIDE,
+            WATCHER_BUSINESS_HOURS_ONLY="1",
             REVIEW_WATCHER_CMUX="/usr/bin/false", REVIEW_WATCHER_NOTIFY="/usr/bin/true", REVIEW_WATCHER_ALERTER="",
             REVIEW_WATCHER_CHECKOUTS=json.dumps({REPO: str(self.clone)}),
             FAKE_GH_LOG=str(self.gh_log), FAKE_GRAPHQL=str(self.graphql),
