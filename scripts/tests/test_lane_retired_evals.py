@@ -87,10 +87,16 @@ def test_the_three_named_evals_are_retired_and_keep_their_files(skill):
     assert config.scorable(skill) is False
 
 
-@pytest.mark.parametrize("skill", ("to-seed", "to-tasks", "tdd", "grill-me"))
+@pytest.mark.parametrize("skill", ("to-tasks", "tdd", "grill-me"))
 def test_the_other_real_evals_are_not_retired(skill):
     assert config.retired(skill) is False
     assert config.scorable(skill) is True
+
+
+def test_the_retired_to_seed_eval_has_no_eval_json_so_it_is_neither_scorable_nor_flagged():
+    # to-seed was retired by renaming its file to eval.legacy.json, not by setting "retired": true
+    assert config.scorable("to-seed") is False
+    assert config.retired("to-seed") is False
 
 
 # --- lane_benchmark.candidates never lists a retired skill ---------------------------------------------------------

@@ -104,7 +104,7 @@ def test_the_one_scenario_stub_skills_are_not_scorable(stub):
 
 
 def test_real_skills_with_five_or_more_scenarios_are_scorable():
-    for skill in ("to-seed", "grill-me", "tdd"):
+    for skill in ("to-tasks", "grill-me", "tdd"):
         assert ls.config.scorable(skill)
 
 
@@ -126,12 +126,12 @@ def test_lane_status_applies_the_rule_to_a_change_record(monkeypatch, tmp_path):
 
 # --- post-merge digest -------------------------------------------------------------------------------------------
 
-def test_digest_lists_an_unscored_pr_into_to_seed_but_not_one_into_run_tasks():
-    records = [change_record(20, "to-seed"), change_record(21, "run-tasks"), change_record(22, "ci-fix"),
-               change_record(23, "to-seed", kind="script")]
+def test_digest_lists_an_unscored_pr_into_to_tasks_but_not_one_into_run_tasks():
+    records = [change_record(20, "to-tasks"), change_record(21, "run-tasks"), change_record(22, "ci-fix"),
+               change_record(23, "to-tasks", kind="script")]
     metrics = ls.benchmark_metrics({}, records)
-    assert metrics["not_scored"] == [20] and metrics["not_scored_targets"] == {20: "to-seed"}
-    assert ls.render_benchmarks(metrics) == "benchmarks: 0 scored, 1 merged not yet scored (#20 to-seed)"
+    assert metrics["not_scored"] == [20] and metrics["not_scored_targets"] == {20: "to-tasks"}
+    assert ls.render_benchmarks(metrics) == "benchmarks: 0 scored, 1 merged not yet scored (#20 to-tasks)"
 
 
 @pytest.mark.parametrize("stub", STUBS)
@@ -140,8 +140,8 @@ def test_each_stub_skill_is_left_out_of_the_digest_reminder(stub):
 
 
 def test_digest_drops_a_pr_once_it_has_a_score_or_an_unscored_entry():
-    records = [change_record(20, "to-seed"), change_record(21, "tdd"), change_record(22, "to-tasks")]
-    bench = {"20": scored(20, "to-seed"), "21": {"pr": 21, "status": "unscored", "target": "tdd"}}
+    records = [change_record(20, "to-tasks"), change_record(21, "tdd"), change_record(22, "to-tasks")]
+    bench = {"20": scored(20, "to-tasks"), "21": {"pr": 21, "status": "unscored", "target": "tdd"}}
     assert ls.benchmark_metrics(bench, records)["not_scored"] == [22]
     bench["22"] = {"pr": 22, "status": "error", "target": "to-tasks", "attempts": 1}  # failed run: still owed
     assert ls.benchmark_metrics(bench, records)["not_scored"] == [22]
@@ -159,23 +159,23 @@ def test_the_metrics_line_carries_no_reminder(tmp_path):
 # --- session-start line ------------------------------------------------------------------------------------------
 
 def test_session_line_prints_while_unscored_prs_exist_and_nothing_once_each_is_scored(tmp_path):
-    repo = make_repo(tmp_path, [change_record(20, "to-seed"), change_record(21, "tdd"), change_record(22, "run-tasks")])
+    repo = make_repo(tmp_path, [change_record(20, "to-tasks"), change_record(21, "tdd"), change_record(22, "run-tasks")])
     line = ls.session_line(repo)
-    assert line.count("\n") == 0 and "2 merged learning PR(s)" in line and "#20 to-seed" in line and "#21 tdd" in line
+    assert line.count("\n") == 0 and "2 merged learning PR(s)" in line and "#20 to-tasks" in line and "#21 tdd" in line
     assert "run-tasks" not in line and "lane_benchmark.py score" in line
-    write_bench({"20": scored(20, "to-seed")})
+    write_bench({"20": scored(20, "to-tasks")})
     assert "1 merged learning PR(s)" in ls.session_line(repo) and "#20" not in ls.session_line(repo)
-    write_bench({"20": scored(20, "to-seed"), "21": scored(21, "tdd")})
+    write_bench({"20": scored(20, "to-tasks"), "21": scored(21, "tdd")})
     assert ls.session_line(repo) == ""
 
 
 def test_hook_script_prints_the_line_then_nothing_after_scoring(tmp_path):
     # the real repo has no unscored scorable PR, so drive the same entry point the hook uses with a fixture repo
-    repo = make_repo(tmp_path, [change_record(20, "to-seed")])
+    repo = make_repo(tmp_path, [change_record(20, "to-tasks")])
     cmd = ["python3", str(LANE / "lane_status.py"), "--session-line", "--repo", str(repo)]
     first = subprocess.run(cmd, capture_output=True, text=True)
-    assert first.returncode == 0 and "#20 to-seed" in first.stdout
-    write_bench({"20": scored(20, "to-seed")})
+    assert first.returncode == 0 and "#20 to-tasks" in first.stdout
+    write_bench({"20": scored(20, "to-tasks")})
     second = subprocess.run(cmd, capture_output=True, text=True)
     assert second.returncode == 0 and second.stdout == "" and second.stderr == ""
 
@@ -213,9 +213,9 @@ def test_hook_stamp_is_written_when_quiet_and_not_when_there_is_a_reminder(tmp_p
     out = subprocess.run(cmd + [str(quiet)], capture_output=True, text=True)
     assert out.returncode == 0 and out.stdout == "" and stamp.exists()
     stamp.unlink()
-    noisy = make_repo(tmp_path / "n", [change_record(20, "to-seed")])
+    noisy = make_repo(tmp_path / "n", [change_record(20, "to-tasks")])
     out = subprocess.run(cmd + [str(noisy)], capture_output=True, text=True)
-    assert "#20 to-seed" in out.stdout and not stamp.exists()
+    assert "#20 to-tasks" in out.stdout and not stamp.exists()
     err = subprocess.run(cmd + [str(tmp_path / "missing")], capture_output=True, text=True)
     assert err.returncode == 0 and err.stdout == ""
 
@@ -321,10 +321,10 @@ def test_session_line_is_silent_for_a_missing_repo(tmp_path, capsys):
 def test_session_line_with_unreadable_benchmark_json_still_prints_the_reminder(tmp_path, capsys):
     # unreadable benchmark file reads as "nothing scored", so the reminder prints rather than silence
     _corrupt_benchmark_file()
-    repo = make_repo(tmp_path, [change_record(20, "to-seed")])
+    repo = make_repo(tmp_path, [change_record(20, "to-tasks")])
     assert ls.main(["--session-line", "--repo", str(repo)]) == 0
     out = capsys.readouterr()
-    assert out.err == "" and out.out.count("\n") == 1 and "#20 to-seed" in out.out
+    assert out.err == "" and out.out.count("\n") == 1 and "#20 to-tasks" in out.out
 
 
 def test_session_line_raising_internally_prints_nothing(tmp_path, capsys, monkeypatch):
@@ -335,7 +335,7 @@ def test_session_line_raising_internally_prints_nothing(tmp_path, capsys, monkey
 
 
 def test_session_line_never_touches_the_network_or_a_subprocess(tmp_path, monkeypatch):
-    repo = make_repo(tmp_path, [change_record(20, "to-seed")])
+    repo = make_repo(tmp_path, [change_record(20, "to-tasks")])
 
     def boom(*args, **kwargs):
         raise AssertionError("session line must not use the network or run a command")
@@ -343,7 +343,7 @@ def test_session_line_never_touches_the_network_or_a_subprocess(tmp_path, monkey
     monkeypatch.setattr(socket, "create_connection", boom)
     monkeypatch.setattr(subprocess, "run", boom)
     monkeypatch.setattr(subprocess, "Popen", boom)
-    assert "#20 to-seed" in ls.session_line(repo)
+    assert "#20 to-tasks" in ls.session_line(repo)
 
 
 def test_session_start_hook_is_wired_in_the_settings_source():
@@ -380,17 +380,17 @@ def test_a_drop_under_five_points_does_not_flag_or_print_a_revert(tmp_path):
 # --- the manual command the reminders point at -------------------------------------------------------------------
 
 def test_manual_score_command_scores_the_named_pr_and_prints_a_drop_without_running_the_revert(tmp_path, monkeypatch, capsys):
-    repo = make_repo(tmp_path, [change_record(20, "to-seed")])
-    (repo / "claude-code-shared" / "skills" / "to-seed").mkdir(parents=True)
-    (repo / "claude-code-shared" / "skills" / "to-seed" / "SKILL.md").write_text("x")
+    repo = make_repo(tmp_path, [change_record(20, "to-tasks")])
+    (repo / "claude-code-shared" / "skills" / "to-tasks").mkdir(parents=True)
+    (repo / "claude-code-shared" / "skills" / "to-tasks" / "SKILL.md").write_text("x")
     runner = Runner(before=90, after=80)
     monkeypatch.setattr(lb, "default_runner", lambda repo_root: runner)
     monkeypatch.setattr(lb, "default_find_change_id", lambda repo_root: (lambda sha: None))
     monkeypatch.setattr(lb, "default_merge_parents", lambda repo_root: (lambda sha: 1))
     assert lb.main(["score", "20", "--repo", str(repo)]) == 0
     text = capsys.readouterr().out
-    assert "SCORE DROP: to-seed 90 -> 80 after PR #20" in text and "lane-revert-pr.sh 20 to-seed" in text
-    assert [call[0] for call in runner.calls] == ["to-seed", "to-seed"]
+    assert "SCORE DROP: to-tasks 90 -> 80 after PR #20" in text and "lane-revert-pr.sh 20 to-tasks" in text
+    assert [call[0] for call in runner.calls] == ["to-tasks", "to-tasks"]
     stored = lb.load_records()["20"]
     assert stored["status"] == "scored" and stored["delta"] == -10
     assert ls.session_line(repo) == ""  # scoring it clears the reminder
@@ -432,12 +432,12 @@ def test_manual_retry_that_fails_again_can_be_retried_again(tmp_path, monkeypatc
 
 def test_session_line_skips_non_learnings_records_before_json_loads(tmp_path, monkeypatch):
     manual = {"change_id": "chg-00000000ffff", "lane": "manual", "kind": "skill", "touched_units": ["skill:tdd"]}
-    repo = make_repo(tmp_path, [change_record(20, "to-seed"), manual])
+    repo = make_repo(tmp_path, [change_record(20, "to-tasks"), manual])
     expected = ls.session_line(repo)
     parsed = []
     real_loads = ls.json.loads
     monkeypatch.setattr(ls.json, "loads", lambda text, *args, **kwargs: parsed.append(text) or real_loads(text, *args, **kwargs))
-    assert ls.session_line(repo) == expected and "#20 to-seed" in expected
+    assert ls.session_line(repo) == expected and "#20 to-tasks" in expected
     parsed = [text for text in parsed if '"change_id"' in text]  # the scorable rule also parses eval.json through json.loads
     assert len(parsed) == 1 and '"learnings"' in parsed[0] and "manual" not in parsed[0]
     assert len(ls.load_change_records(repo)) == 2

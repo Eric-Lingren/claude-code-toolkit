@@ -1,6 +1,6 @@
 """interactive_run.py: the test case proposed beside the diff for a skill with an eval.json.
 
-Covers: a learning applied to to-seed (a real eval.json copy) yields a proposed test case shown with the diff; declining
+Covers: a learning applied to to-seed (a frozen scorable eval.json) yields a proposed test case shown with the diff; declining
 it (never applying, or apply no-test-case) leaves eval.json byte-identical; approving writes a schema-valid scenario and
 assertion, preferring `check` ones, in the same commit; a skill with no eval.json, and the 3 stubs, get no test case; a
 draft that fails eval_checks validation is dropped with a note. No model runs: the drafter call is injected, and the CLI
@@ -20,6 +20,8 @@ SHARED = Path(__file__).resolve().parents[2]
 BENCH = SHARED / "skills" / "improve-skill-benchmarks"
 EVAL_CHECKS = BENCH / "scripts" / "eval_checks.py"
 STUBS = ("run-tasks", "run-task-followups", "tasks-to-linear")
+# a frozen 5-scenario eval.json, so these tests do not depend on which live skills still have one
+SCORABLE_FIXTURE = Path(__file__).resolve().parent / "fixtures" / "scorable_eval.json"
 
 GOOD = {
     "scenario": {"name": "user_asks_to_commit_seed", "prompt": "Run /to-seed and commit the seed file for me.",
@@ -53,7 +55,8 @@ def fake_draft(case=GOOD, seen=None):
 
 
 def make_shared(tmp_path, skill="to-seed", with_eval=True, stubs=True):
-    """A git repo standing in for the shared root: skills/<skill>/SKILL.md and real eval.json copies."""
+    """A git repo standing in for the shared root: skills/<skill>/SKILL.md, the frozen scorable eval.json
+    and copies of the real stub eval.json files."""
     repo = tmp_path / "shared"
     skill_md = repo / "skills" / skill / "SKILL.md"
     skill_md.parent.mkdir(parents=True)
@@ -61,7 +64,7 @@ def make_shared(tmp_path, skill="to-seed", with_eval=True, stubs=True):
     runs = repo / "skills" / "improve-skill-benchmarks" / "runs"
     if with_eval:
         (runs / skill).mkdir(parents=True)
-        shutil.copy(BENCH / "runs" / "to-seed" / "eval.json", runs / skill / "eval.json")
+        shutil.copy(SCORABLE_FIXTURE, runs / skill / "eval.json")
     if stubs:
         for stub in STUBS:
             (runs / stub).mkdir(parents=True)
@@ -411,9 +414,9 @@ def test_eligible_follows_the_scorable_rule_and_the_file(tmp_path):
     assert ec.eligible("grill-me", repo) is None  # scorable, but no file in this repo
 
 
-def test_the_real_to_seed_eval_round_trips_through_the_writer():
+def test_the_frozen_scorable_fixture_round_trips_through_the_writer():
     ec = load_ir().eval_case
-    text = (BENCH / "runs" / "to-seed" / "eval.json").read_text()
+    text = SCORABLE_FIXTURE.read_text()
     assert ec.dump(json.loads(text)) == text
 
 
