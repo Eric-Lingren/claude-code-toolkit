@@ -2,8 +2,9 @@
 """test_case_builder.py: learnings-lane step that turns a mistake group's newest member into one test case (scenario).
 
 What: build_test_case(skill, group, rows, rewriter, ...) returns {"scenario", "group_id", "kind", "member_id", "from_transcript"}.
-  scenario is the eval.json test case input (name, prompt, context, source_id, correction_kind, held_out, retired false); it
-  passes eval_checks.scenario_format_errors. The assertions are drafted elsewhere.
+  scenario is the eval.json test case input (name, prompt, context, guards_against, source_id, correction_kind, held_out,
+  retired false); it passes eval_checks.scenario_format_errors. The assertions are drafted elsewhere. The tested model reads
+  prompt and context, so context is empty and the mistake's description goes in guards_against, which is for humans only.
   - newest member: the group member with the latest timestamp (ties: later in rows).
   - source_id: the mistake group id (or the learning id when no group is given). correction_kind: eval_eligibility.classify
     on the newest member, else the most common kind among the other members, else BuildError (never guessed).
@@ -419,12 +420,13 @@ def build_test_case(skill, group, rows, rewriter, doc=None, names=None, reader=r
     taken = {s.get("name") for s in doc.get("scenarios") or [] if isinstance(s, dict)}
     name = scenario_name(source_id, kind, taken)
     mistake = group.get("mistake") or newest.get("problem") or ""
-    context = trim(sanitize(f"Built from {source_id}, kind {kind}: {mistake}", dotfiles, names), 300)
-    scenario = {"name": name, "prompt": prompt, "context": context, "source_id": source_id, "correction_kind": kind,
+    guards_against = trim(sanitize(mistake, dotfiles, names), 300)
+    # context is sent to the simulator and the judges, so the mistake goes under its own key, which neither reads.
+    scenario = {"name": name, "prompt": prompt, "context": "", "guards_against": guards_against, "source_id": source_id, "correction_kind": kind,
                 "held_out": eval_case.held_out_side(source_id, name, doc or None, kind) if doc else eval_case.held_out_side(source_id, name),
                 "retired": False}
     if not dotfiles:
-        left = leaks(scenario["prompt"] + "\n" + scenario["context"], names)
+        left = leaks(scenario["prompt"] + "\n" + scenario["guards_against"], names)
         if left:
             raise BuildError(f"the built case still leaks {left}")
     return {"scenario": scenario, "group_id": group.get("group_id"), "kind": kind, "member_id": newest["id"],

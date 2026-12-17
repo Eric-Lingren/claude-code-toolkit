@@ -81,7 +81,8 @@ _KEYS = {
 KIND_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 SCOPES = ("general", "test_case")
 SCENARIO_NEW_KEYS = {"source_id", "correction_kind", "held_out", "retired"}
-SCENARIO_KEYS = {"name", "prompt", "context"} | SCENARIO_NEW_KEYS
+# guards_against: the mistake a case is there to catch, for humans; it is never sent to the simulator or the judges.
+SCENARIO_KEYS = {"name", "prompt", "context", "guards_against"} | SCENARIO_NEW_KEYS
 ASSERTION_NEW_KEYS = {"scope", "scenario", "correction_kind", "correction_ids"}
 ASSERTION_KEYS = {"name", "description", "check", "weight", "hard_gate"} | ASSERTION_NEW_KEYS
 

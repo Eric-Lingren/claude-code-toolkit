@@ -31,7 +31,7 @@ What: rebuild(skill, rows, models, ...) runs the whole flow for one skill and re
   earlier trusted record survives it. A declined grouping leaves the record alone.
   Canary (limit_groups and/or only_rows): only_rows keeps the groups holding one of those learning ids (an id no group
   holds raises RebuildError); limit_groups keeps the first N of them that are verifiable. The run stops after the gate:
-  report status "canary", drafted lists each built case (group, members, prompt, context, outcome "admitted" or the
+  report status "canary", drafted lists each built case (group, members, prompt, context, guards_against, outcome "admitted" or the
   skip reason) and canary.json in the packets dir holds the same. No general assertions, calibration, eval.json or
   trust record is written, and a failed canary leaves the trust record alone.
   Every packet and the eval document are written through write_packet_text / write_packet_json, which run free text
@@ -316,7 +316,8 @@ def build_cases(skill, groups, rows, models, doc, rows_by_id, real_ids, cut, ski
         scenario = built["scenario"]
         if drafted is not None:
             drafted.append({"group_id": gid, "member_ids": list(group["member_ids"]), "scenario": scenario["name"],
-                            "prompt": scenario.get("prompt"), "context": scenario.get("context")})
+                            "prompt": scenario.get("prompt"), "context": scenario.get("context"),
+                            "guards_against": scenario.get("guards_against")})
         newest = rows_by_id[built["member_id"]]
         members = [rows_by_id[i] for i in group["member_ids"] if i in rows_by_id]
         kept = []

@@ -118,9 +118,11 @@ def check_case(case, doc, known_ids=None):
         errors.append("scenario.retired must be absent or false on a new test case")
     if known_ids is not None and isinstance(scenario.get("source_id"), str) and scenario["source_id"] not in known_ids:
         errors.append(f"scenario.source_id {scenario['source_id']!r} is not one of the applied learnings")
-    for key in ("name", "prompt", "context"):
+    for key in ("name", "prompt"):
         if not isinstance(scenario.get(key), str) or not scenario[key].strip():
             errors.append(f"scenario.{key} must be a non-empty string")
+    if not isinstance(scenario.get("context"), str):
+        errors.append("scenario.context must be a string (empty when the skill needs no extra input)")
     name = scenario.get("name")
     if isinstance(name, str) and (not NAME_RE.fullmatch(name) or name in taken_scenarios):
         errors.append(f"scenario.name {name!r} must be new snake_case")

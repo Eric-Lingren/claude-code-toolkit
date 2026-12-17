@@ -27,7 +27,8 @@ Rules:
   Never use kind `command`.
 - Every assertion is pass/fail: would the output draw this correction, yes or no. There is no rubric and no score scale. Where no script can decide, leave `check` out: three judges then vote pass or fail on the `description`, so write it as a single yes/no property of the output.
 - Names are snake_case.
-- The scenario `prompt` is the full task given to the skill, written as the user would write it. `context` is one or two sentences saying what the scenario tests.
+- The scenario `prompt` is the full task given to the skill, written as the user would write it. `context` is extra input the skill receives after the prompt (for example the language and test runner); leave it "" when there is none.
+- The tested model reads both `prompt` and `context`. Reproduce the situation that tempts the mistake, and never state, ask for or hint at the correct behavior, the missing check or what went wrong before.
 - The scenario carries `correction_kind`: a short snake_case name for what was wrong with the output (for example grounding, accuracy, completeness, coherence, scope, clarity or validity; a new name is allowed when none fits).
 - Every assertion carries `scope` ("test_case": it runs only on your scenario, and `scenario` then names your scenario; "general": it runs on every scenario of the file, and it has no `scenario` field), `correction_kind`, and `correction_ids`: the ids of the learnings above it comes from, at least one. Use only ids listed in <learnings>.
 - Do not write `source_id`, `held_out` or `retired`; the script sets them.
