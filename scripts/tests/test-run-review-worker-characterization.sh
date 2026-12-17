@@ -38,7 +38,12 @@ case "${FAKE_CLAUDE_MODE:-ok}" in
   ok)
     echo '[]' > "$FAKE_RUN_DIR/findings.json"
     echo '# Summary' > "$FAKE_RUN_DIR/summary.md"
-    echo '{"type":"result","session_id":"sess-9","permission_denials":[]}' ;;
+    echo '{"type":"result","session_id":"sess-9","permission_denials":[],"modelUsage":{"sonnet":{},"haiku":{}}}' ;;
+  solo)
+    # Outputs look fine but only the session model ran: the dimension agents were skipped.
+    echo '[]' > "$FAKE_RUN_DIR/findings.json"
+    echo '# Summary' > "$FAKE_RUN_DIR/summary.md"
+    echo '{"type":"result","session_id":"sess-9","permission_denials":[],"modelUsage":{"sonnet":{}}}' ;;
   bad-findings)
     echo '[{"file":"a.py"}]' > "$FAKE_RUN_DIR/findings.json"
     echo '# Summary' > "$FAKE_RUN_DIR/summary.md"
@@ -107,6 +112,16 @@ done
 assert_contains "$REC_TXT" "[Bash(*post-pr-review*)]" "deny list has post-pr-review"
 assert_contains "$REC_TXT" "[Bash(git blame:*)]" "allowlist has git blame"
 
+echo "== model and effort come from the pr-code-review tier"
+read -r TIER_MODEL TIER_EFFORT <<<"$(python3 - "$SCRIPTS_DIR/../resources/model-tiers.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+t = d["tiers"][d["skills"].get("pr-code-review", d["default"])]
+print(t["model"], t["effort"])
+PY
+)"
+assert_contains "$REC_TXT" "[--model] [$TIER_MODEL] [--effort] [$TIER_EFFORT]" "tier model and effort passed"
+
 echo "== node bin dir is put first on PATH"
 assert_contains "$REC_TXT" "PATH=$TMP/flags/fnm/aliases/default/bin:" "fnm default bin leads PATH"
 assert_contains "$REC_TXT" "REVIEW_WORKER=1" "worker flag is exported"
@@ -135,6 +150,10 @@ run_case nosess no-session --request-id req-1
 assert_contains "$(cat "$HOME_DIR/events.jsonl")" "no session_id in claude output" "missing session id reason"
 run_case nosum no-summary --request-id req-1
 assert_contains "$(cat "$HOME_DIR/events.jsonl")" "summary.md missing" "missing summary reason"
+run_case solo solo --request-id req-1
+assert_eq "$RC" "1" "run billed to one model fails"
+assert_contains "$(cat "$HOME_DIR/events.jsonl")" "review skipped its dimension agents" "skipped agents reason"
+case "$(event_types)" in *review_ready*) assert_fail "no review_ready when agents were skipped" ;; *) assert_pass "no review_ready when agents were skipped" ;; esac
 run_case garb garbage --request-id req-1
 assert_contains "$(cat "$HOME_DIR/events.jsonl")" "no session_id in claude output" "unparseable output reason"
 run_case crash2 crash --request-id req-1

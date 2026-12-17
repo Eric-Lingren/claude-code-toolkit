@@ -17,6 +17,7 @@
 #   WORKER_TIMEOUT_KEY  config key holding the run timeout in minutes
 #   WORKER_DENIED_EVENT event type appended once per permission denial
 # and, before worker_run_claude, the arrays ALLOWED and DENIED (tool allow/deny lists).
+# Optional: WORKER_MODEL and WORKER_EFFORT, passed as --model and --effort when set.
 #
 # Functions
 #   worker_parse_args "$@"     REPO PR RUN_DIR REQUEST_ID; exit 2 on bad usage
@@ -101,6 +102,9 @@ worker_run_claude() { # PROMPT
   if command -v timeout >/dev/null 2>&1; then timeout_cmd=(timeout "${limit}m")
   elif command -v gtimeout >/dev/null 2>&1; then timeout_cmd=(gtimeout "${limit}m")
   else no_wrapper=1; fi
+  local tier_args=()
+  [ -n "${WORKER_MODEL:-}" ] && tier_args+=(--model "$WORKER_MODEL")
+  [ -n "${WORKER_EFFORT:-}" ] && tier_args+=(--effort "$WORKER_EFFORT")
   (
     # Lands in claude-stderr.log, not the worker's own stderr, so every run stays quiet.
     [ -n "${no_wrapper:-}" ] && echo "$WORKER_NAME: warning: neither timeout nor gtimeout found; relying on the supervisor's ${TIMEOUT_MIN}m limit" >&2
@@ -108,6 +112,7 @@ worker_run_claude() { # PROMPT
     export "$WORKER_ENV_FLAG=1" CLAUDE_CONFIG_DIR="$CLAUDE_CONFIG_DIR_VAL" &&
       ${timeout_cmd[@]+"${timeout_cmd[@]}"} "$CLAUDE_BIN" -p "$prompt" \
       --output-format json \
+      ${tier_args[@]+"${tier_args[@]}"} \
       --allowedTools "${ALLOWED[@]}" \
       --disallowedTools "${DENIED[@]}" \
       --add-dir "$RUN_DIR"

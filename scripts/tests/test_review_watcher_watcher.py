@@ -44,7 +44,7 @@ pwd > "$FAKE_REL/cwd-$pr"
 while [ ! -f "$FAKE_REL/release-$pr" ]; do sleep 0.1; done
 echo '[{"file":"a.py","line":1,"body":"nit"}]' > "$run_dir/findings.json"
 echo '# Summary' > "$run_dir/summary.md"
-echo "{\\"type\\":\\"result\\",\\"session_id\\":\\"sess-$pr\\",\\"permission_denials\\":[]}"
+echo "{\\"type\\":\\"result\\",\\"session_id\\":\\"sess-$pr\\",\\"permission_denials\\":[],\\"modelUsage\\":{\\"sonnet\\":{},\\"haiku\\":{}}}"
 """
 
 

@@ -5,7 +5,8 @@
 #
 # Appends review_started, launches `claude -p` headless with REVIEW_WORKER=1 and a
 # read-only tool allowlist, then appends review_ready (findings.json, summary.md and
-# session_id all present) or failed. Every permission denial reported by claude is
+# session_id all present, and modelUsage shows the dimension agents ran) or failed.
+# Model and effort come from the pr-code-review tier in resources/model-tiers.json. Every permission denial reported by claude is
 # appended as a tool_denied event, so a failed run names the tool to add to the
 # allowlist. Nothing here posts to GitHub; post-pr-review.py also refuses under
 # REVIEW_WORKER=1. Binary, config dir and timeout come from config.py.
@@ -47,6 +48,16 @@ worker_event review_started
 if [ ! -x "$CLAUDE_BIN" ]; then
   worker_fail "claude binary not executable: $CLAUDE_BIN"
 fi
+
+# Run at the skill's tier from model-tiers.json, the same model and effort an interactive run gets.
+TIER_FLAGS=$(python3 - "$HERE/../../resources/model-tiers.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+t = d["tiers"][d["skills"].get("pr-code-review", d["default"])]
+print(t["model"], t["effort"])
+PY
+) || worker_fail "cannot read the pr-code-review tier from model-tiers.json"
+read -r WORKER_MODEL WORKER_EFFORT <<<"$TIER_FLAGS"
 
 # Read-only allowlist. Write is scoped to the run directory (// = absolute path).
 ALLOWED=(
@@ -91,6 +102,12 @@ python3 - "$RUN_DIR/findings.json" <<'PY' || worker_fail "findings.json missing 
 import json, sys
 d = json.load(open(sys.argv[1]))
 assert isinstance(d, list) and all(isinstance(x, dict) and {"file", "line", "body"} <= set(x) for x in d)
+PY
+# The dimension agents run on other models than the session, so a run billed to one model skipped them.
+python3 - "$RESULT" <<'PY' || worker_fail "review skipped its dimension agents (one model in modelUsage)$HINT"
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert len(d.get("modelUsage") or {}) >= 2
 PY
 
 READY_DATA="$(python3 -c 'import json,sys;print(json.dumps({"run_dir":sys.argv[1],"session_id":sys.argv[2],"cwd":sys.argv[3]}))' "$RUN_DIR" "$SESSION_ID" "$LAUNCH_CWD")"

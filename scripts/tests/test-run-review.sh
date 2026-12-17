@@ -50,13 +50,13 @@ write_outputs() {
 case "${FAKE_CLAUDE_MODE:-ok}" in
   ok)
     write_outputs
-    echo '{"type":"result","session_id":"sess-123","permission_denials":[]}' ;;
+    echo '{"type":"result","session_id":"sess-123","permission_denials":[],"modelUsage":{"sonnet":{},"haiku":{}}}' ;;
   try-post)
     # Worker tries to post. Must be refused by the REVIEW_WORKER guard.
     write_outputs
     python3 "$FAKE_POST" --pr 7 --repo o/r --findings "$RUN_DIR/findings.json" 2> "$RUN_DIR/post-attempt.err"
     echo "post-exit=$?" > "$RUN_DIR/post-attempt.rc"
-    echo '{"type":"result","session_id":"sess-post","permission_denials":[]}' ;;
+    echo '{"type":"result","session_id":"sess-post","permission_denials":[],"modelUsage":{"sonnet":{},"haiku":{}}}' ;;
   denied)
     echo '{"type":"result","session_id":"sess-den","permission_denials":[{"tool_name":"Bash","tool_input":{"command":"nc example.test 80"}},{"tool_name":"WebFetch","tool_input":{"url":"https://x.test"}}]}' ;;
   crash)
